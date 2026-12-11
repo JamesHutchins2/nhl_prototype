@@ -1,7 +1,7 @@
 // Caller app-shell service worker: stale-while-revalidate for same-origin GETs,
 // so the page opens instantly on bad arena signal. Cross-origin requests (ESPN status) and the schedule are not cached.
 'use strict';
-const CACHE = 'caller-v41';
+const CACHE = 'caller-v42';
 
 self.addEventListener('install', () => self.skipWaiting());
 

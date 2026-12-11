@@ -167,8 +167,9 @@ func (f *safetyFeed) postJSON(ctx context.Context, url string, v any) (retry boo
 
 // keepAlive POSTs to keepAliveURL now and then every keepAliveEvery until ctx
 // ends (the game's last caller left). It logs the start, the first success,
-// each change between failing and working, and the stop.
-func (f *safetyFeed) keepAlive(ctx context.Context, id int64) {
+// each change between failing and working, and the stop. recovered (may be
+// nil) is called when a send works after one or more failed.
+func (f *safetyFeed) keepAlive(ctx context.Context, id int64, recovered func()) {
 	log.Printf("keepAlive %d: caller connected, sending every %v", id, f.keepAliveEvery)
 	var sent, failed int
 	defer func() { log.Printf("keepAlive %d: caller gone, stopped (%d sent, %d failed)", id, sent, failed) }()
@@ -185,6 +186,9 @@ func (f *safetyFeed) keepAlive(ctx context.Context, id int64) {
 		case err == nil && !ok:
 			log.Printf("keepAlive %d: ok", id)
 			ok = true
+			if failed > 0 && recovered != nil {
+				recovered()
+			}
 		case err != nil && (ok || failed == 0):
 			log.Printf("keepAlive %d: %v (failing; logged again when it works)", id, err)
 			ok = false
@@ -212,7 +216,13 @@ func (g *game) startKeepAlive() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	g.ka = cancel
-	go safety.keepAlive(ctx, id)
+	go safety.keepAlive(ctx, id, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if ctx.Err() == nil { // the caller is still connected
+			g.sendSafety()
+		}
+	})
 }
 
 func (g *game) stopKeepAlive() {
@@ -272,12 +282,25 @@ func (g *game) safety(e string, z json.RawMessage) {
 	prev := g.d
 	d, q := dangerOf(z)
 	g.d = d
-	if safety == nil || (d != "D" && d != "S") || !(setsDanger(e, q) || d != prev) {
+	if !(setsDanger(e, q) || d != prev) {
+		return
+	}
+	g.sendSafety()
+}
+
+// sendSafety queues the game's current danger state, if it has one and the
+// game is a Ubiq event. Besides the events above, it is re-sent when a caller
+// connects (the game's caller count goes 0 -> 1) and when the keep-alive
+// works again after failing: Ubiq heard nothing from us in between and may
+// have moved on, and otherwise nothing would tell it the state until the next
+// event that sets it. g.mu must be held (keeps the messages in log order).
+func (g *game) sendSafety() {
+	if safety == nil || (g.d != "D" && g.d != "S") {
 		return
 	}
 	id, err := strconv.ParseInt(g.id, 10, 64)
 	if err != nil {
 		return // not a Ubiq event, e.g. the demo game "test"
 	}
-	safety.send(id, d == "S")
+	safety.send(id, g.d == "S")
 }

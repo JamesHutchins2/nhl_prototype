@@ -113,6 +113,7 @@ The schedule pages also always offer the **demo game** `g=test&h=HOM&a=AWY` (`NB
 `{"eventId":401937079,"safe":true,"sentBy":"quant","sentAt":"2026-12-10T21:12:38.451Z"}`
 (`eventId` = the game id `g`, i.e. the Ubiq event id; `safe` = `z.d == "S"`; `sentAt` = UTC time of the attempt).
 - Sent for each new (not duplicate) logged event that is `D1` / `D0`, or `GH` / `GA` / `DPH1` / `DPA1` in regulation (`z.q <= 3`), or any event that changes `z.d` (an UNDO). Never while `z.d` is empty, nor for a non-numeric game id (the demo game `test`).
+- **Re-sent** (the state in force, in log order with the rest) when the game's caller count goes 0 → 1 (a caller connects, or reconnects after a drop or a server restart), and when the keep-alive works again after failing. Ubiq heard nothing from us in between, and otherwise would not learn the state until the next event that sets it. Not for a 2nd caller, traders, or an HTTP-only caller.
 - The previous `z.d` is kept per loaded game (restored from the last log line on load). The server reads only `z.d` / `z.q`; the code list above mirrors `NBA.reduce`, so keep the two in step.
 - Background, in log order per game (one sender goroutine per game while it has messages; ≤ 1000 queued), so it never delays the log write or the ack. 5 s timeout; up to 3 attempts on network errors, `5xx` and `429`, then the message is logged and dropped. Messages still queued at shutdown are lost.
 - NTLM over **HTTP/1.1 only**: NTLM authenticates a connection, and IIS answers it over HTTP/2 with 401.
@@ -166,7 +167,7 @@ The caller screen depends on the period: **regulation** (P1–P3): DANGER / SAFE
 |---|---|---|
 | `LA` / `LH` | sides screen **CONFIRM**: away / home on the left for the 1st period (`st.left`). Caller layout only: `NBA.leftTeam(st)` swaps the team buttons every period (even periods swapped, OT included). Games without it keep away on the left | first event of the game only; UNDO of it reopens the sides screen |
 | `Q1`–`Q5` | period from the header dropdown: `Q1`–`Q3` = P1–P3, `Q4` = OT, `Q5` = shootout (`z.q`). DANGER / SAFE carries over | any time (not the current period) |
-| `D1` / `D0` | **DANGER** / **SAFE** (`z.d` = `D` / `S`). One central danger state: in regulation `GH` / `GA` and `DPH1` / `DPA1` also set DANGER; **only `D0` (SAFE) takes it back** (or UNDO of the event that set it) | regulation, not already in force |
+| `D1` / `D0` | **DANGER** / **SAFE** (`z.d` = `D` / `S`). One central danger state: in regulation `GH` / `GA` and `DPH1` / `DPA1` also set DANGER; **only `D0` (SAFE) takes it back** (or UNDO of the event that set it) | regulation; `D1` not already in force (`D0` any time: tapping SAFE while SAFE logs another `D0`, which re-sends SAFE to Ubiq) |
 | `H` / `A` | possession → home / away (`z.p`) | OT, not already in possession |
 | `DPH1`, `DPA1` | delayed penalty on home / away: **on** (one toggle button per team; stays on until tapped again; `z.dp` = `H`, `A`, `HA` or empty). Sets DANGER in regulation | regulation or OT |
 | `DPH2` / `DPH4` / `DPH5`, `DPA2` / `DPA4` / `DPA5` | delayed penalty on home / away **off**, with the penalty length in minutes, picked in the popup that tapping the lit button opens (CANCEL sends nothing). DANGER stays. `DPH0` / `DPA0` = off without a length (older logs; still accepted) | that team's delayed penalty on |

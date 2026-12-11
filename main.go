@@ -381,6 +381,7 @@ func (s *server) join(id, h, a string, c *client, isCaller bool, since int64) (*
 		if g.callers == 1 {
 			g.broadcast(callerMsg(true))
 			g.startKeepAlive()
+			g.sendSafety() // (re)connected: tell Ubiq the state in force, see sendSafety
 		}
 	default:
 		g.traders[c] = true

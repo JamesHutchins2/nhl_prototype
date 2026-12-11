@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -325,5 +326,138 @@ func TestCallerPing(t *testing.T) {
 	safety.keepAliveEvery = 100 * time.Millisecond
 	if e, _ := callerPing(); e != time.Second {
 		t.Fatalf("100ms keep-alive: ping every %v, want 1s", e)
+	}
+}
+
+// TestLiveSafetyOnConnect: when a game's caller count goes 0 -> 1 (a caller
+// connects, or reconnects after a drop or a server restart), the danger state
+// in force is sent again, since Ubiq may have moved on while it heard nothing.
+// A 2nd caller, a trader, an empty state or the demo game send nothing.
+func TestLiveSafetyOnConnect(t *testing.T) {
+	got, _ := safetyServer(t, 0)
+	ts, _, s := setupS(t)
+	const path = "/caller/ws?g=12345&h=ATL&a=BOS"
+
+	c := dial(t, ts, path, "caller", "cpass") // empty log, no state yet: nothing
+	c.expect("hist")
+	expectSafe(t, got, 12345)
+	c.send(fmtFrame(1, "D1", "", "D", "1"))
+	c.expect("num")
+	c.send(fmtFrame(2, "D0", "", "S", "1"))
+	c.expect("num")
+	expectSafe(t, got, 12345, false, true)
+
+	// A 2nd caller and a trader while the caller is connected: nothing.
+	c2 := dial(t, ts, path, "caller", "cpass")
+	c2.expect("hist")
+	tr := dial(t, ts, "/trader/ws?g=12345&h=ATL&a=BOS", "trader", "tpass")
+	tr.expect("hist")
+	expectSafe(t, got, 12345)
+
+	// Both callers drop (the trader keeps the game loaded), one reconnects: SAFE again.
+	c.c.CloseNow()
+	c2.c.CloseNow()
+	waitCallers(t, s, "12345", 0)
+	c = dial(t, ts, path, "caller", "cpass")
+	c.expect("hist")
+	expectSafe(t, got, 12345, true)
+
+	// Everyone leaves (game unloaded, as after a restart), the caller comes back: read from the log, sent.
+	c.c.CloseNow()
+	tr.c.CloseNow()
+	waitEvicted(t, s)
+	c = dial(t, ts, path, "caller", "cpass")
+	c.expect("hist")
+	expectSafe(t, got, 12345, true)
+
+	// The demo game is not a Ubiq event.
+	demo := dial(t, ts, "/caller/ws?g=test&h=HOM&a=AWY", "caller", "cpass")
+	demo.expect("hist")
+	demo.send(fmtFrame(1, "D1", "", "D", "1"))
+	demo.expect("num")
+	demo.c.CloseNow()
+	waitCallers(t, s, "test", 0)
+	demo = dial(t, ts, "/caller/ws?g=test&h=HOM&a=AWY", "caller", "cpass")
+	demo.expect("hist")
+	expectSafe(t, got, 12345)
+}
+
+// waitCallers waits until game id has n callers (or is unloaded, for n == 0).
+func waitCallers(t *testing.T, s *server, id string, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		s.mu.Lock()
+		g := s.games[id]
+		s.mu.Unlock()
+		if g == nil {
+			if n == 0 {
+				return
+			}
+			continue
+		}
+		g.mu.Lock()
+		c := g.callers
+		g.mu.Unlock()
+		if c == n {
+			return
+		}
+	}
+	t.Fatalf("game %s never had %d callers", id, n)
+}
+
+// TestKeepAliveRecovered: the recovered callback runs once each time the
+// keep-alive works again after failing, and never while it just works.
+func TestKeepAliveRecovered(t *testing.T) {
+	var n, fail atomic.Int32 // fail: how many of the next requests get a 503
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		if fail.Add(-1) >= 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+	f := newSafetyFeed(ts.URL+"/liveSafety", "uu", "pp")
+	f.client = &http.Client{Timeout: 5 * time.Second}
+	f.keepAliveEvery = 10 * time.Millisecond
+
+	var recovered atomic.Int32
+	wait := func(reqs int32) {
+		t.Helper()
+		for deadline := time.Now().Add(2 * time.Second); n.Load() < reqs; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("only %d keep-alives", n.Load())
+			}
+		}
+	}
+	fail.Store(2) // the first 2 fail, then it works
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.keepAlive(ctx, 1, func() { recovered.Add(1) }); close(done) }()
+	wait(6)
+	if r := recovered.Load(); r != 1 {
+		t.Fatalf("recovered %d times after one outage, want 1", r)
+	}
+	fail.Store(3) // a 2nd outage
+	wait(n.Load() + 6)
+	cancel()
+	<-done
+	if r := recovered.Load(); r != 2 {
+		t.Fatalf("recovered %d times after two outages, want 2", r)
+	}
+
+	// Working from the start: never called.
+	n.Store(0)
+	fail.Store(0)
+	recovered.Store(0)
+	ctx, cancel = context.WithCancel(context.Background())
+	done = make(chan struct{})
+	go func() { f.keepAlive(ctx, 1, func() { recovered.Add(1) }); close(done) }()
+	wait(4)
+	cancel()
+	<-done
+	if r := recovered.Load(); r != 0 {
+		t.Fatalf("recovered %d times without an outage", r)
 	}
 }

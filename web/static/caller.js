@@ -57,7 +57,7 @@
       return false;
     }
     if (e === 'D1') return q <= 3 && st.d !== 'D'; // danger / safe: regulation
-    if (e === 'D0') return q <= 3 && st.d !== 'S';
+    if (e === 'D0') return q <= 3;                 // SAFE again while SAFE: allowed, re-sends SAFE to Ubiq
     if (e === 'H' || e === 'A') return NBA.isOT(q) && st.p !== e; // possession: OT
     if (/^DP[HA][245]$/.test(e)) return st.dp[e[2]];  // delayed penalty off, with its length: only while on
     if (e === 'PL1') return !st.pl;                  // puck live / dead toggle: regulation and OT
