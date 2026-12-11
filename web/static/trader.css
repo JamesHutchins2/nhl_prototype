@@ -1,0 +1,113 @@
+/* Trader game page. Uses tokens from base.css. */
+body.trader {
+  display: flex; flex-direction: column;
+  height: 100%; overflow: hidden;
+  padding: 12px 16px 0;
+  gap: var(--gap);
+}
+
+/* Header */
+.top { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.top .back { color: var(--fg-dim); text-decoration: none; font-weight: 700; font-size: 15px; }
+.top .back:hover { color: var(--fg); }
+.top h1 { flex: 1; font-size: 22px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+.pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.pill {
+  font-size: 13px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase;
+  padding: 5px 12px; border: 1.5px solid var(--line-dim); border-radius: var(--radius);
+  color: var(--fg-dim); white-space: nowrap;
+}
+.pill::before { content: "\25CF  "; }
+.pill.ok { color: var(--ok); border-color: var(--ok); }
+.pill.bad { color: var(--bad); border-color: var(--bad); }
+.pill.warn { color: var(--warn); border-color: var(--warn); }
+
+/* State panel */
+.state { display: grid; grid-template-columns: 1fr 1.2fr 1fr; gap: var(--gap); }
+.team {
+  border: 1.5px solid var(--line); border-radius: var(--radius); background: var(--panel);
+  padding: 12px 16px; text-align: center; text-transform: uppercase;
+}
+.team .tri { font-size: 24px; font-weight: 600; letter-spacing: .06em; }
+.team .score { font-size: 72px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; margin: 4px 0; }
+.team .poss { font-size: 12px; font-weight: 600; letter-spacing: .1em; visibility: hidden; }
+.team.on { background: var(--on-bg); color: var(--on-fg); border-color: var(--on-bg); }
+.team.on .poss { visibility: visible; }
+.team .so { font-size: 15px; font-weight: 600; letter-spacing: .08em; margin-top: 4px; }
+.team .so:empty { display: none; }
+.team .dpen { margin-top: 6px; padding: 3px 8px; border-radius: 2px; background: var(--warn); color: var(--warn-ink);
+              font-size: 14px; font-weight: 600; letter-spacing: .08em; display: inline-block; }
+.team .dpen[hidden] { display: none; }
+.team .gpul { margin-top: 6px; padding: 3px 8px; border-radius: 2px; background: var(--warn); color: var(--warn-ink);
+              font-size: 14px; font-weight: 600; letter-spacing: .08em; display: inline-block; }
+.team .gpul[hidden] { display: none; }
+
+.mid {
+  display: flex; flex-direction: column; justify-content: center; gap: var(--gap);
+  text-transform: uppercase; text-align: center;
+}
+.danger {
+  border: 1.5px solid var(--line); border-radius: var(--radius);
+  padding: 14px 8px; font-size: 22px; font-weight: 600; letter-spacing: .08em;
+}
+.danger:empty { display: none; }
+.danger.bad { background: var(--bad); color: var(--bad-ink); border-color: var(--bad); }
+.danger.ok { background: var(--ok); color: var(--ok-ink); border-color: var(--ok); }
+.ft {
+  border: 1.5px solid var(--warn); color: var(--warn); border-radius: var(--radius);
+  padding: 10px 8px; font-size: 18px; font-weight: 600; letter-spacing: .05em;
+}
+.ft:empty { display: none; }
+
+/* Last event */
+.last {
+  display: flex; align-items: baseline; gap: 16px;
+  border: 1.5px solid var(--line); border-radius: var(--radius); background: var(--panel);
+  padding: 12px 16px; text-transform: uppercase;
+}
+.last .cap { font-size: 12px; font-weight: 600; letter-spacing: .1em; color: var(--fg-dim); }
+.last .lbl { flex: 1; font-size: 32px; font-weight: 700; letter-spacing: .04em; }
+.last .time { font-size: 15px; color: var(--fg-dim); font-variant-numeric: tabular-nums; text-transform: none; }
+.last.undo .lbl { color: var(--bad); }
+.last.flash { animation: flash .8s ease-out; }
+@keyframes flash {
+  from { background: var(--on-bg); color: var(--on-fg); border-color: var(--on-bg); }
+  to { background: var(--panel); }
+}
+
+/* Event log */
+.log {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none;
+  border: 1.5px solid var(--line-dim); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0;
+}
+.log table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.log th {
+  position: sticky; top: 0; background: var(--panel); z-index: 1;
+  text-align: left; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--fg-dim); padding: 8px 12px; border-bottom: 1px solid var(--line-dim); white-space: nowrap;
+}
+.log td { padding: 5px 12px; border-bottom: 1px solid var(--line-dim); white-space: nowrap; }
+.log .n { text-align: right; }
+.log th { width: 150px; }
+.log th:first-child { width: 64px; }
+.log th:nth-child(2) { width: auto; }
+.log th:last-child { width: 100px; }
+.log td { overflow: hidden; text-overflow: ellipsis; }
+.log td:nth-child(2) { font-weight: 700; }
+.log tr.undo td:nth-child(2) { color: var(--bad); }
+.log tr.undone td { color: var(--fg-dim); text-decoration: line-through; }
+.log tr.hist td:nth-child(5) { color: var(--fg-dim); }
+
+@media (max-width: 900px) {
+  body.trader { padding: 10px 10px 0; }
+  .team .score { font-size: 56px; }
+  .danger { font-size: 18px; }
+  .ft { font-size: 15px; }
+  .last .lbl { font-size: 26px; }
+  .log table { font-size: 13px; }
+  .log th, .log td { padding-left: 8px; padding-right: 8px; }
+  .log th { width: 112px; }
+  .log th:first-child { width: 48px; }
+  .log th:last-child { width: 88px; }
+}
+.qtr { font-size: 22px; font-weight: 600; letter-spacing: .12em; color: var(--fg-dim); }

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trader</title>
+<link rel="stylesheet" href="/static/base.css">
+<link rel="stylesheet" href="/static/trader.css">
+</head>
+<body class="trader">
+<header class="top">
+  <a class="back" href="/trader/">&lsaquo; Games</a>
+  <h1 id="title"></h1>
+  <div class="pills">
+    <span class="pill" id="callerPill">Caller: &hellip;</span>
+    <span class="pill" id="feedPill">Feed: connecting</span>
+  </div>
+</header>
+
+<section class="state">
+  <div class="team" id="teamA"><div class="tri"></div><div class="score">0</div><div class="poss"></div><div class="so"></div><div class="dpen">Delayed penalty</div><div class="gpul">Goalie pulled</div></div>
+  <div class="mid">
+    <div class="qtr" id="qtr"></div>
+    <div class="danger" id="danger"></div>
+    <div class="ft" id="ft"></div>
+    <div class="ft" id="rv"></div>
+    <div class="ft" id="pk"></div>
+  </div>
+  <div class="team" id="teamH"><div class="tri"></div><div class="score">0</div><div class="poss"></div><div class="so"></div><div class="dpen">Delayed penalty</div><div class="gpul">Goalie pulled</div></div>
+</section>
+
+<section class="last" id="last">
+  <div class="cap">Last event</div>
+  <div class="lbl" id="lastLbl">No events yet</div>
+  <div class="time" id="lastTime"></div>
+</section>
+
+<section class="log">
+  <table>
+    <thead>
+      <tr><th class="n">#</th><th>Event</th><th>Phone tap</th><th>Server rcvd</th><th>Trader rcvd</th><th class="n">Delay ms</th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</section>
+
+<script src="/static/common.js"></script>
+<script src="/static/trader.js"></script>
+<script src="/static/tour.js"></script>
+</body>
+</html>

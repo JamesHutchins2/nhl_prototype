@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Caller">
+<meta name="theme-color" content="#2b2c2f">
+<link rel="apple-touch-icon" href="/static/icon-180.png">
+<link rel="manifest" href="/caller/manifest.webmanifest">
+<link rel="stylesheet" href="/static/base.css">
+<link rel="stylesheet" href="/static/caller.css">
+<title>Caller</title>
+</head>
+<body class="caller">
+<header class="hd">
+  <a class="back" href="/caller/">&lsaquo; Games</a>
+  <div class="title" id="title"></div>
+  <button class="rv" data-e="RV" id="rv" aria-pressed="false" aria-label="Potential review">REVIEW</button>
+  <select class="qsel" id="q" aria-label="Period">
+    <option value="Q1">P1</option><option value="Q2">P2</option><option value="Q3">P3</option>
+    <option value="Q4">OT</option><option value="Q5">SHO</option>
+  </select>
+  <div class="conn off" id="conn">OFFLINE</div>
+</header>
+<div class="last" id="last"></div>
+<!-- Regulation and OT. Team buttons are in away/home order; .flip puts home on the left (sides swap every period). -->
+<div class="board" id="reg">
+  <div class="pair top" id="dz">
+    <button class="dz red" data-e="D1" id="dD"><span class="lbl">DANGER</span></button>
+    <button class="dz green" data-e="D0" id="dS"><span class="lbl">SAFE</span></button>
+  </div>
+  <div class="pair top" id="poss" hidden>
+    <button class="team" data-e="A" data-c="A" id="tA"><span class="tri" data-t="A"></span><span class="cap" id="cA"></span></button>
+    <button class="team h" data-e="H" data-c="H" id="tH"><span class="tri" data-t="H"></span><span class="cap" id="cH"></span></button>
+  </div>
+  <div class="pair" id="dp">
+    <button class="dp" data-e="DPA" id="dpA"><span class="tri" data-t="A"></span><small id="dplA">DELAYED PEN</small><small class="st" id="dpsA">OFF</small></button>
+    <button class="dp h" data-e="DPH" id="dpH"><span class="tri" data-t="H"></span><small id="dplH">DELAYED PEN</small><small class="st" id="dpsH">OFF</small></button>
+  </div>
+  <div class="pair" id="gl">
+    <button class="goal" data-e="GA" data-c="A"><span class="tri"><span data-t="A"></span><span class="sc" id="sA">0</span></span><span class="lbl">GOAL</span></button>
+    <button class="goal h" data-e="GH" data-c="H"><span class="tri"><span data-t="H"></span><span class="sc" id="sH">0</span></span><span class="lbl">GOAL</span></button>
+  </div>
+</div>
+<!-- Shootout -->
+<div class="board" id="so" hidden>
+  <div class="pair" id="kp">
+    <button class="team" data-e="SA" data-c="A" id="kA"><span class="tri" data-t="A"></span><span class="sc" id="oA">0</span><span class="cap" id="kcA"></span></button>
+    <button class="team h" data-e="SH" data-c="H" id="kH"><span class="tri" data-t="H"></span><span class="sc" id="oH">0</span><span class="cap" id="kcH"></span></button>
+  </div>
+  <button class="start" data-e="SS" id="ss"><span class="lbl">SHOT START</span><small>PUCK OFF THE RED LINE</small></button>
+  <div class="pair" id="yn">
+    <button class="yes" data-e="SY"><span class="lbl">YES</span><small>GOAL</small></button>
+    <button class="no" data-e="SN"><span class="lbl">NO</span><small>NO GOAL</small></button>
+  </div>
+</div>
+<!-- Bottom bar: puck DEAD / LIVE toggle (regulation and OT; independent of DANGER / SAFE), then UNDO -->
+<div class="foot">
+  <button class="pk" data-e="PL" id="pk" aria-pressed="false"><span class="lbl" id="pkl">PUCK DEAD</span><small>TAP FOR LIVE</small></button>
+  <!-- Pulled goalie (regulation and OT): the bar opens into one toggle per team (GPA1/GPA0, GPH1/GPH0) + close -->
+  <div class="gp" id="gp">
+    <button class="gpb" id="gpb"><span class="lbl">PULLED GOALIE</span><span class="uc" id="gpc"></span></button>
+    <div class="gpt" id="gpt" hidden>
+      <button class="gpteam" data-e="GPA" data-c="A" id="gpA"><span class="tri" data-t="A"></span><small id="gpsA"></small></button>
+      <button class="gpteam h" data-e="GPH" data-c="H" id="gpH"><span class="tri" data-t="H"></span><small id="gpsH"></small></button>
+      <button class="gpx" id="gpx" aria-label="Close"><span class="lbl">&times;</span></button>
+    </div>
+  </div>
+  <button class="undo" data-e="U" id="undo"><span class="lbl">UNDO</span><span class="uc" id="uc"></span></button>
+</div>
+<div class="setup" id="setup" hidden>
+  <header class="hd"><a class="back" href="/caller/">&lsaquo; Games</a><div class="title" id="stitle"></div></header>
+  <div class="last">TEAMS AS YOU SEE THEM ON THE ICE</div>
+  <div class="sides" id="sides">
+    <div class="side" id="sdA"><span class="tri" id="snA"></span></div>
+    <div class="side" id="sdH"><span class="tri" id="snH"></span></div>
+  </div>
+  <div class="sbar">
+    <button class="flipb" id="flip"><span class="lbl">FLIP</span></button>
+    <button class="confirm" data-e="L" id="confirm"><span class="lbl">CONFIRM</span></button>
+  </div>
+</div>
+<!-- Penalty length, asked when a delayed penalty is ended (DPH2/4/5, DPA2/4/5) -->
+<div class="pen" id="pen" hidden>
+  <div class="penbox">
+    <div class="pentitle"><span id="pent"></span> PENALTY LENGTH</div>
+    <div class="penlens">
+      <button data-e="P2"><span class="lbl">2</span><small>MIN</small></button>
+      <button data-e="P4"><span class="lbl">4</span><small>MIN</small></button>
+      <button data-e="P5"><span class="lbl">5</span><small>MIN</small></button>
+    </div>
+    <button class="pcancel" id="pcancel"><span class="lbl">CANCEL</span></button>
+  </div>
+</div>
+<div class="flash" id="flash"></div>
+<script src="/static/common.js"></script>
+<script src="/static/caller.js"></script>
+<script src="/static/tour.js"></script>
+</body>
+</html>

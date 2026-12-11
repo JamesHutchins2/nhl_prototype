@@ -1,0 +1,159 @@
+/* Caller game page. Uses tokens from base.css. Portrait phone, fills 100dvh, never scrolls. */
+html { overscroll-behavior: none; overflow: hidden; touch-action: manipulation; }
+body.caller {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  gap: 12px;
+  padding: max(env(safe-area-inset-top), 8px) max(env(safe-area-inset-right), 12px)
+           max(env(safe-area-inset-bottom), 12px) max(env(safe-area-inset-left), 12px);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+body.caller > * { grid-column: 1; min-width: 0; }
+.caller [hidden] { display: none !important; }
+.caller button { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; line-height: 1; }
+
+/* 1. header */
+.hd { grid-row: 1; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; gap: 8px; align-items: center; min-height: 28px; }
+.back { font-size: 14px; font-weight: 700; color: var(--fg-dim); text-decoration: none; padding: 4px 8px 4px 0; justify-self: start; }
+.title { font-size: 19px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qsel { font: inherit; font-size: 16px; font-weight: 600; letter-spacing: .06em; color: var(--fg); background: var(--bg);
+        border: 1.5px solid var(--line); border-radius: var(--radius); padding: 4px 8px; min-height: 32px; }
+/* Potential review: small header toggle, filled amber while on */
+.hd .rv { font: inherit; font-size: 12px; font-weight: 700; letter-spacing: .08em; color: var(--warn); background: var(--bg);
+          border: 1.5px solid var(--warn); border-radius: var(--radius); padding: 4px 8px; min-height: 32px; }
+.hd .rv.on { background: var(--warn); color: var(--warn-ink); }
+.conn { justify-self: end; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap;
+        background: var(--bg); padding: 4px 8px; border-radius: var(--radius); }
+.conn::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 1px; }
+.conn.ok { color: var(--ok); }
+.conn.warn { color: var(--warn); }
+.conn.off { color: var(--bad); }
+
+/* Last action line */
+.last { grid-row: 2; font-size: 13px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-dim);
+        text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: -6px; height: 22px; line-height: 22px; }
+
+/* Boards: regulation / OT (#reg) and shootout (#so) fill the space between the last-action line and UNDO */
+.board { grid-row: 3; display: grid; gap: 12px; min-height: 0; }
+#reg { grid-template-rows: minmax(0, 1fr) minmax(0, .75fr) minmax(0, 1.25fr); }
+#reg .top { grid-row: 1; } /* DANGER / SAFE, or the possession cards in OT */
+#so { grid-template-rows: minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.2fr); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 0; }
+.board.flip .pair > .h { order: -1; } /* home on the left */
+.board button { padding: 0 8px; gap: 6px; }
+.board .lbl { font-size: 32px; letter-spacing: .06em; text-align: center; }
+.board small { font-size: 13px; font-weight: 600; letter-spacing: .1em; }
+.caller button.on:disabled { opacity: 1; } /* the active choice stays bright (tapping it again does nothing) */
+
+/* Team colours + logos (set from caller.js) */
+.caller .tc { background: var(--tbg); color: var(--tfg); border-color: transparent; }
+.tc .logo, .board .logo { display: block; flex: none; border-radius: 50%; background: #f4f4f4; object-fit: contain; }
+.board [data-t] { display: flex; align-items: center; gap: 8px; font-size: 24px; letter-spacing: .06em; }
+.board .logo { width: 32px; height: 32px; padding: 3px; }
+
+/* DANGER (red) / SAFE (green): the one in force is filled */
+.dz.red { color: var(--bad); border: 2px solid var(--bad); }
+.dz.green { color: var(--ok); border: 2px solid var(--ok); }
+.dz.red.on { background: var(--bad); color: var(--bad-ink); }
+.dz.green.on { background: var(--ok); color: var(--ok-ink); }
+.dz .lbl { font-size: clamp(32px, 10vw, 40px); }
+
+/* Possession (OT) and shooter (shootout) cards: the other team is dimmed, the chosen one has a ring */
+.team.tc { filter: brightness(.6) saturate(.8); }
+.team.tc.on { filter: none; box-shadow: inset 0 0 0 4px var(--tfg); }
+.team .sc { font-size: clamp(40px, 12vw, 60px); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+.team .cap { font-size: 12px; letter-spacing: .14em; min-height: 12px; }
+
+/* Delayed penalty, goal */
+.dp small { color: var(--warn); }
+.goal .tri { display: flex; align-items: center; gap: 12px; }
+.goal .sc { font-size: 28px; font-variant-numeric: tabular-nums; }
+.goal .lbl { font-size: clamp(36px, 11vw, 44px); }
+/* Delayed penalty toggles: filled amber while on; the .st line says ON / OFF */
+.board .st { font-size: 12px; opacity: .6; }
+.dp.on { background: var(--warn); color: var(--warn-ink); border-color: var(--warn); }
+.dp.on small { color: inherit; opacity: 1; }
+
+/* Shootout */
+.start .lbl { font-size: 36px; }
+.start.on { background: var(--warn); color: var(--warn-ink); border-color: var(--warn); }
+.yes { color: var(--ok); border: 2px solid var(--ok); }
+.no { color: var(--bad); border: 2px solid var(--bad); }
+.yes .lbl, .no .lbl { font-size: clamp(36px, 11vw, 48px); }
+
+/* Bottom bar: puck DEAD / LIVE and PULLED GOALIE (both hidden in the shootout), then UNDO */
+.foot { grid-row: 4; display: grid; gap: 12px; grid-auto-rows: 64px; min-height: 0; }
+@media (max-height: 640px) { .foot { grid-auto-rows: 52px; } }
+.pk { gap: 4px; }
+.pk .lbl { font-size: 22px; letter-spacing: .1em; }
+.pk small { font-size: 11px; font-weight: 600; letter-spacing: .1em; opacity: .6; }
+.pk.on small { opacity: .75; } /* filled while live (base .on colours); outlined while dead */
+
+/* Pulled goalie: a bar like UNDO that opens into one toggle per team (+ close). Lit amber while a goalie is pulled. */
+.gp, .gpt { display: grid; min-height: 0; }
+.gpt { grid-template-columns: 1fr 1fr 52px; gap: 12px; }
+.gp.flip .gpt > .h { order: -1; } /* home on the left, like the boards */
+.gpb { flex-direction: row !important; gap: 14px; }
+.gpb .lbl { font-size: 24px; letter-spacing: .12em; }
+.gpb .uc { font-size: 14px; color: var(--fg-dim); letter-spacing: .06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gpb.on { background: var(--warn); color: var(--warn-ink); border-color: var(--warn); }
+.gpb.on .uc { color: inherit; }
+.gpteam { gap: 4px; padding: 0 6px; }
+.gpteam [data-t] { display: flex; align-items: center; gap: 6px; font-size: 18px; letter-spacing: .06em; }
+.gpteam .logo { width: 22px; height: 22px; padding: 2px; }
+.gpteam small { font-size: 11px; font-weight: 600; letter-spacing: .08em; white-space: nowrap; }
+.gpteam.on { box-shadow: inset 0 0 0 4px var(--tfg); } /* pulled: ringed, like the chosen possession card */
+.gpx .lbl { font-size: 28px; color: var(--fg-dim); }
+
+/* Undo */
+.undo { flex-direction: row !important; gap: 14px; }
+.undo .lbl { font-size: 24px; letter-spacing: .12em; }
+.undo .uc { font-size: 14px; color: var(--fg-dim); letter-spacing: .06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Flash after every accepted tap */
+.flash { position: fixed; inset: 0; z-index: 10; pointer-events: none; opacity: 0;
+         display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px;
+         font-size: clamp(44px, 14vw, 72px); font-weight: 600; letter-spacing: .04em; line-height: 1.05; text-transform: uppercase;
+         color: var(--fg); background: rgba(43, 44, 47, .6); }
+.flash.ok { color: var(--ok); background: rgba(31, 58, 40, .6); }
+.flash.warn { color: var(--warn); background: rgba(70, 54, 26, .6); }
+.flash.bad { color: var(--bad); background: rgba(70, 34, 34, .6); }
+.flash.go { animation: flash 220ms ease-out forwards; }
+@keyframes flash { 0% { opacity: 1; } 100% { opacity: 0; } }
+
+/* Penalty-length popup (ending a delayed penalty): above the game screen, below the flash */
+.pen { position: fixed; inset: 0; z-index: 8; background: rgba(0, 0, 0, .7); display: flex; align-items: center; justify-content: center;
+       padding: max(env(safe-area-inset-top), 12px) 16px max(env(safe-area-inset-bottom), 12px); }
+.penbox { width: 100%; max-width: 420px; display: grid; gap: 14px; padding: 18px; background: var(--bg);
+          border: 2px solid var(--warn); border-radius: var(--radius); }
+.pentitle { text-align: center; font-size: 18px; font-weight: 700; letter-spacing: .1em; color: var(--warn); }
+.penlens { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.penlens button { height: clamp(96px, 28vw, 140px); gap: 6px; }
+.penlens .lbl { font-size: clamp(48px, 15vw, 64px); }
+.penlens small { font-size: 13px; font-weight: 600; letter-spacing: .1em; }
+.pcancel { height: 56px; }
+.pcancel .lbl { font-size: 20px; letter-spacing: .12em; color: var(--fg-dim); }
+
+/* Sides screen: home on the left */
+.sides.flip #sdH { order: -1; }
+
+/* Sides screen: same frame as the game screen (header, line, cards, bottom bar the size of UNDO) */
+.setup { position: fixed; inset: 0; z-index: 5; background: var(--bg); display: grid; gap: 12px;
+         grid-template-columns: minmax(0, 1fr);
+         grid-template-rows: auto auto minmax(0, 1fr) minmax(52px, 64px);
+         padding: max(env(safe-area-inset-top), 8px) max(env(safe-area-inset-right), 12px)
+                  max(env(safe-area-inset-bottom), 12px) max(env(safe-area-inset-left), 12px); }
+.sides { grid-row: 3; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; min-height: 0; }
+.side { display: flex; align-items: center; justify-content: center; border: 1.5px solid var(--line); border-radius: var(--radius);
+        background: var(--panel); font-weight: 600; }
+.side .tri { display: flex; flex-direction: column; align-items: center; gap: 14px; font-size: 40px; letter-spacing: .06em; }
+.side .logo { width: clamp(64px, 26vw, 120px); height: clamp(64px, 26vw, 120px); padding: 6px; }
+.sbar { grid-row: 4; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; min-height: 0; }
+.sbar .lbl { font-size: 24px; letter-spacing: .12em; }
+.sbar .confirm { background: var(--on-bg); color: var(--on-fg); border-color: var(--on-bg); }

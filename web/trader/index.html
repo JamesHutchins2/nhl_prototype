@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/base.css">
+<title>NHL Trader</title>
+</head>
+<body>
+<main class="sched">
+  <h1>Trader · today's games</h1>
+  <p class="sub">&nbsp;</p>
+  <div id="games"><p class="dim">Loading…</p></div>
+</main>
+<script src="/static/common.js"></script>
+<script>NBA.renderSchedule(document.getElementById('games'));</script>
+</body>
+</html>

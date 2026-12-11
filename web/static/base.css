@@ -1,0 +1,63 @@
+/* Shared reset + design tokens. Owned by lead; page-specific styles go in caller.css / trader.css. */
+:root {
+  --bg: #2b2c2f;            /* dim grey page */
+  --panel: #333438;
+  --line: #55575c;          /* thin borders */
+  --line-dim: #404145;
+  --fg: #d9d9db;
+  --fg-dim: #8c8e93;
+  --on-bg: #c9cacd;         /* filled/selected button background */
+  --on-fg: #2b2c2f;         /* text on filled button */
+  --ok: #9fd8b0;            /* made / connected (pastel green) */
+  --warn: #ecc98f;          /* fouls / sending (pastel amber) */
+  --bad: #eba3a3;           /* undo / offline / missed (pastel red) */
+  --ok-ink: #1f3a28;        /* dark text on a pastel fill */
+  --warn-ink: #5a4319;
+  --bad-ink: #4a2020;
+  --radius: 4px;
+  --gap: 10px;
+  --font: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font);
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+body { overscroll-behavior: none; }
+button {
+  font: inherit;
+  color: inherit;
+  background: var(--panel);
+  border: 1.5px solid var(--line);
+  border-radius: var(--radius);
+  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: .02em;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+}
+button:disabled { opacity: .25; pointer-events: none; }
+button.on { background: var(--on-bg); color: var(--on-fg); border-color: var(--on-bg); }
+a { color: inherit; }
+.dim { color: var(--fg-dim); }
+
+/* Schedule pages */
+.sched { max-width: 560px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 16px) 16px 24px; }
+.sched h1 { font-size: 20px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; margin-bottom: 4px; }
+.sched .sub { color: var(--fg-dim); font-size: 13px; margin-bottom: 16px; }
+.sched a.game {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 18px 16px; margin-bottom: var(--gap);
+  border: 1.5px solid var(--line); border-radius: var(--radius);
+  text-decoration: none; font-weight: 600; font-size: 22px; letter-spacing: .02em;
+}
+.sched a.game .st { font-size: 13px; font-weight: 600; color: var(--fg-dim); text-align: right; }
+.sched a.game.demo { border-style: dashed; border-color: var(--line-dim); color: var(--fg-dim); font-size: 16px; }
+.sched .err { color: var(--bad); margin: 12px 0; }
