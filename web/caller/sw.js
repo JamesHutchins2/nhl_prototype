@@ -1,36 +1,39 @@
-// Caller app-shell service worker: stale-while-revalidate for same-origin GETs,
-// so the page opens instantly on bad arena signal. Cross-origin requests (ESPN status) and the schedule are not cached.
+// Caller service worker: serves the caller pages from the cache first and refreshes the cache in the background
+// (stale-while-revalidate), so the page opens instantly on bad arena signal.
+// Not cached: other sites (ESPN, team logos), live data (history, schedule), and anything that isn't a GET.
 'use strict';
-const CACHE = 'caller-v42';
+const CACHE_NAME = 'caller-v43'; // bump to drop every cached file on the next visit
+const LIVE_PATHS = ['/caller/history', '/caller/schedule'];
 
 self.addEventListener('install', () => self.skipWaiting());
 
-self.addEventListener('activate', (e) => {
-  e.waitUntil(
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((names) => Promise.all(names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name))))
       .then(() => self.clients.claim())
   );
 });
 
-self.addEventListener('fetch', (e) => {
-  const req = e.request;
-  const url = new URL(req.url);
-  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
-  if (url.pathname === '/caller/hist' || url.pathname === '/caller/schedule') return; // live data: never from the cache
+self.addEventListener('fetch', (event) => {
+  const request = event.request;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (LIVE_PATHS.includes(url.pathname)) return;
 
-  const key = url.origin + url.pathname; // one entry per path (query ignored)
-  const net = fetch(req);
-  // Clone as soon as the response arrives (before the page reads the body).
-  const update = net.then((res) => {
-    if (!res.ok || res.type !== 'basic' || res.redirected) return;
-    const copy = res.clone();
-    return caches.open(CACHE).then((c) => c.put(key, copy));
+  const cacheKey = url.origin + url.pathname; // one entry per path (the query string is ignored)
+  const fromNetwork = fetch(request);
+  // Copy the response into the cache as soon as it arrives (before the page reads the body).
+  const updateCache = fromNetwork.then((response) => {
+    if (!response.ok || response.type !== 'basic' || response.redirected) return;
+    const copy = response.clone();
+    return caches.open(CACHE_NAME).then((cache) => cache.put(cacheKey, copy));
   }).catch(() => {});
-  e.respondWith(
-    caches.open(CACHE)
-      .then((c) => c.match(req, { ignoreSearch: true }))
-      .then((hit) => hit || net)
+
+  event.respondWith(
+    caches.open(CACHE_NAME)
+      .then((cache) => cache.match(request, { ignoreSearch: true }))
+      .then((cached) => cached || fromNetwork)
   );
-  e.waitUntil(update);
+  event.waitUntil(updateCache);
 });

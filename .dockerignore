@@ -1,6 +1,5 @@
 *
 !go.mod
 !go.sum
-!main.go
-!livesafety.go
+!*.go
 !web

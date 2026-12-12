@@ -7,10 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,160 +16,210 @@ import (
 	"github.com/coder/websocket"
 )
 
-func setup(t *testing.T) (*httptest.Server, string) {
-	ts, dir, _ := setupS(t)
-	return ts, dir
-}
+// ---------------------------------------------------------------- helpers shared by the tests
 
-func setupS(t *testing.T) (*httptest.Server, string, *server) {
+func startServer(t *testing.T) (*httptest.Server, string, *server) {
 	t.Helper()
-	dir := t.TempDir()
-	s := newServer(dir, newRole("caller", "caller", "cpass"), newRole("trader", "trader", "tpass"))
+	dataDir := t.TempDir()
+	s := newServer(dataDir, newAccount("caller", "caller", "cpass"), newAccount("trader", "trader", "tpass"))
 	ts := httptest.NewServer(s.routes())
 	t.Cleanup(ts.Close)
-	return ts, dir, s
+	return ts, dataDir, s
 }
 
-func get(t *testing.T, ts *httptest.Server, path, user, pass string, cookie *http.Cookie) *http.Response {
+func get(t *testing.T, ts *httptest.Server, path, user, password string, cookie *http.Cookie) *http.Response {
 	t.Helper()
 	req, _ := http.NewRequest("GET", ts.URL+path, nil)
 	if user != "" {
-		req.SetBasicAuth(user, pass)
+		req.SetBasicAuth(user, password)
 	}
 	if cookie != nil {
 		req.AddCookie(cookie)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { resp.Body.Close() })
-	return resp
+	t.Cleanup(func() { res.Body.Close() })
+	return res
 }
 
-type wsConn struct {
-	t *testing.T
-	c *websocket.Conn
+func post(t *testing.T, ts *httptest.Server, path, body, user, password string) (status int, responseBody string) {
+	t.Helper()
+	req, _ := http.NewRequest("POST", ts.URL+path, strings.NewReader(body))
+	if user != "" {
+		req.SetBasicAuth(user, password)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
 }
 
-func dial(t *testing.T, ts *httptest.Server, path, user, pass string) *wsConn {
+type testSocket struct {
+	t  *testing.T
+	ws *websocket.Conn
+}
+
+func dial(t *testing.T, ts *httptest.Server, path, user, password string) *testSocket {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	h := http.Header{}
 	req, _ := http.NewRequest("GET", "/", nil)
-	req.SetBasicAuth(user, pass)
-	h.Set("Authorization", req.Header.Get("Authorization"))
-	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+path, &websocket.DialOptions{HTTPHeader: h})
+	req.SetBasicAuth(user, password)
+	header := http.Header{"Authorization": {req.Header.Get("Authorization")}}
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+path, &websocket.DialOptions{HTTPHeader: header})
 	if err != nil {
 		t.Fatalf("dial %s: %v", path, err)
 	}
-	t.Cleanup(func() { c.CloseNow() })
-	return &wsConn{t, c}
+	t.Cleanup(func() { ws.CloseNow() })
+	return &testSocket{t, ws}
 }
 
-func (w *wsConn) send(s string) {
-	w.t.Helper()
-	if err := w.c.Write(context.Background(), websocket.MessageText, []byte(s)); err != nil {
-		w.t.Fatal(err)
+func (s *testSocket) send(message string) {
+	s.t.Helper()
+	if err := s.ws.Write(context.Background(), websocket.MessageText, []byte(message)); err != nil {
+		s.t.Fatal(err)
 	}
 }
 
-type msg struct {
-	K      string            `json:"k"`
-	S      int64             `json:"s"`
-	On     bool              `json:"on"`
-	Caller bool              `json:"caller"`
-	From   int64             `json:"from"`
-	Ev     json.RawMessage   `json:"ev"`
-	Evs    []json.RawMessage `json:"-"`
+// serverMessage holds the fields of every server -> client message.
+type serverMessage struct {
+	Type            string            `json:"type"`
+	Seq             int64             `json:"seq"`
+	Connected       bool              `json:"connected"`
+	CallerConnected bool              `json:"callerConnected"`
+	ResumedAfterSeq int64             `json:"resumedAfterSeq"`
+	Events          []json.RawMessage `json:"events"`
+	Event           json.RawMessage   `json:"event"`
 }
 
-// recv reads one message (a timeout closes the connection: coder/websocket semantics).
-func (w *wsConn) recv(timeout time.Duration) msg {
-	w.t.Helper()
+// receive reads one message; an empty one after the timeout (which closes the connection: coder/websocket semantics).
+func (s *testSocket) receive(timeout time.Duration) serverMessage {
+	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	_, b, err := w.c.Read(ctx)
+	_, b, err := s.ws.Read(ctx)
 	if err != nil {
-		return msg{}
+		return serverMessage{}
 	}
-	if n, err := strconv.ParseInt(string(b), 10, 64); err == nil {
-		return msg{K: "num", S: n} // bare-seq ack
+	var message serverMessage
+	if err := json.Unmarshal(b, &message); err != nil {
+		s.t.Fatalf("bad json %s: %v", b, err)
 	}
-	var m msg
-	if err := json.Unmarshal(b, &m); err != nil {
-		w.t.Fatalf("bad json %s: %v", b, err)
-	}
-	if m.K == "hist" {
-		json.Unmarshal(m.Ev, &m.Evs)
-	}
-	return m
+	return message
 }
 
-func (w *wsConn) expect(k string) msg {
-	w.t.Helper()
-	m := w.recv(2 * time.Second)
-	if m.K != k {
-		w.t.Fatalf("want %q, got %+v", k, m)
+func (s *testSocket) expect(messageType string) serverMessage {
+	s.t.Helper()
+	message := s.receive(2 * time.Second)
+	if message.Type != messageType {
+		s.t.Fatalf("want a %q message, got %+v", messageType, message)
 	}
-	return m
+	return message
 }
 
-type line struct {
-	Meta *struct{ G, H, A string } `json:"meta"`
-	S    int64                     `json:"s"`
-	E    string                    `json:"e"`
-	R    int64                     `json:"r"`
-	X    *int64                    `json:"x"`
+// testLogLine holds the fields of a log line (the game line or an event line).
+type testLogLine struct {
+	Game       *gameInfo `json:"game"`
+	CreatedAt  int64     `json:"createdAt"`
+	Seq        int64     `json:"seq"`
+	Type       string    `json:"type"`
+	Team       string    `json:"team"`
+	Undoes     int64     `json:"undoes"`
+	ReceivedAt int64     `json:"receivedAt"`
 }
 
-func parseLine(t *testing.T, b []byte) line {
+func parseLogLine(t *testing.T, b []byte) testLogLine {
 	t.Helper()
-	var l line
-	if err := json.Unmarshal(b, &l); err != nil {
-		t.Fatalf("bad line %s: %v", b, err)
+	var line testLogLine
+	if err := json.Unmarshal(b, &line); err != nil {
+		t.Fatalf("bad log line %s: %v", b, err)
 	}
-	return l
+	return line
 }
 
-func ev(s int64, e string) string {
-	return fmt.Sprintf(`{"s":%d,"e":%q,"t":%d,"z":{"p":"H","l":1,"h":0,"a":0,"f":""}}`, s, e, 1765213456000+s)
+func readLogLines(t *testing.T, dataDir, id string) []string {
+	t.Helper()
+	b, _ := os.ReadFile(filepath.Join(dataDir, id+".jsonl"))
+	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 }
 
-// tf is a text frame `s,e,t,x,z` (the current caller format).
-func tf(s int64, e string) string {
-	return fmt.Sprintf("%d,%s,%d,,H,1,1,0,0,0,0,", s, e, 1765213456000+s)
+// testState is a game state as the caller would send it.
+func testState(safety, period string) string {
+	safetyJSON := "null"
+	if safety != "" {
+		safetyJSON = `"` + safety + `"`
+	}
+	return `{"period":"` + period + `","safety":` + safetyJSON + `,"score":{"home":0,"away":0},"possession":null,` +
+		`"delayedPenalty":{"home":false,"away":false},"potentialReview":false,"puckLive":false,` +
+		`"goaliePulled":{"home":false,"away":false},` +
+		`"shootout":{"shooter":null,"shotInProgress":false,"goals":{"home":0,"away":0}},"leftTeamInFirstPeriod":"away"}`
 }
 
-const q = "?g=g1&h=ATL&a=BOS"
+// stateEvent builds a caller event with the given state. extra holds the type's extra fields, e.g. `"team":"home"`.
+func stateEvent(seq int64, eventType, extra, safety, period string) string {
+	if extra != "" {
+		extra += ","
+	}
+	return fmt.Sprintf(`{"seq":%d,"type":%q,%s"tappedAt":%d,"state":%s}`,
+		seq, eventType, extra, 1765213456000+seq, testState(safety, period))
+}
 
-func TestAuth(t *testing.T) {
-	ts, _ := setup(t)
-	if r := get(t, ts, "/caller/", "", "", nil); r.StatusCode != 401 || !strings.Contains(r.Header.Get("WWW-Authenticate"), `realm="caller"`) {
-		t.Fatalf("no creds: %d %q", r.StatusCode, r.Header.Get("WWW-Authenticate"))
-	}
-	if r := get(t, ts, "/caller/", "caller", "wrong", nil); r.StatusCode != 401 {
-		t.Fatalf("wrong pass: %d", r.StatusCode)
-	}
-	r := get(t, ts, "/caller/", "caller", "cpass", nil) // any authed route sets the cookie
-	var ck *http.Cookie
-	for _, c := range r.Cookies() {
-		if c.Name == "a_caller" {
-			ck = c
+// event builds a caller event in P1 with no safety state yet.
+func event(seq int64, eventType, extra string) string {
+	return stateEvent(seq, eventType, extra, "", "P1")
+}
+
+func goal(seq int64) string { return event(seq, "goal", `"team":"home"`) }
+
+const gameQuery = "?game=g1&home=ATL&away=BOS"
+
+// waitUnloaded waits until the server has closed every game.
+func waitUnloaded(t *testing.T, s *server) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		s.mu.Lock()
+		loaded := len(s.games)
+		s.mu.Unlock()
+		if loaded == 0 {
+			return
 		}
 	}
-	if ck == nil || !ck.HttpOnly || ck.MaxAge != cookieMaxAge || ck.Path != "/" {
-		t.Fatalf("cookie: %+v", ck)
+	t.Fatal("game still loaded")
+}
+
+// ---------------------------------------------------------------- tests
+
+func TestAuth(t *testing.T) {
+	ts, _, _ := startServer(t)
+	if r := get(t, ts, "/caller/", "", "", nil); r.StatusCode != 401 || !strings.Contains(r.Header.Get("WWW-Authenticate"), `realm="caller"`) {
+		t.Fatalf("no credentials: %d %q", r.StatusCode, r.Header.Get("WWW-Authenticate"))
 	}
-	if r := get(t, ts, "/caller/nope.html", "", "", ck); r.StatusCode != 404 {
+	if r := get(t, ts, "/caller/", "caller", "wrong", nil); r.StatusCode != 401 {
+		t.Fatalf("wrong password: %d", r.StatusCode)
+	}
+	r := get(t, ts, "/caller/", "caller", "cpass", nil) // any route behind the login sets the cookie
+	var cookie *http.Cookie
+	for _, c := range r.Cookies() {
+		if c.Name == "a_caller" {
+			cookie = c
+		}
+	}
+	if cookie == nil || !cookie.HttpOnly || cookie.MaxAge != cookieMaxAge || cookie.Path != "/" {
+		t.Fatalf("cookie: %+v", cookie)
+	}
+	if r := get(t, ts, "/caller/nope.html", "", "", cookie); r.StatusCode != 404 {
 		t.Fatalf("cookie only: %d", r.StatusCode)
 	}
 	if r := get(t, ts, "/trader/", "caller", "cpass", nil); r.StatusCode != 401 {
-		t.Fatalf("caller creds on trader: %d", r.StatusCode)
+		t.Fatalf("caller credentials on the trader page: %d", r.StatusCode)
 	}
-	if r := get(t, ts, "/trader/", "", "", &http.Cookie{Name: "a_trader", Value: ck.Value}); r.StatusCode != 401 {
-		t.Fatalf("caller cookie on trader: %d", r.StatusCode)
+	if r := get(t, ts, "/trader/", "", "", &http.Cookie{Name: "a_trader", Value: cookie.Value}); r.StatusCode != 401 {
+		t.Fatalf("caller cookie on the trader page: %d", r.StatusCode)
 	}
 	if r := get(t, ts, "/trader/logs/", "trader", "tpass", nil); r.StatusCode != 200 {
 		t.Fatalf("trader: %d", r.StatusCode)
@@ -182,409 +230,272 @@ func TestAuth(t *testing.T) {
 	if r := get(t, ts, "/static/base.css", "", "", nil); r.StatusCode != 200 || r.Header.Get("Cache-Control") != "no-cache" {
 		t.Fatalf("static: %d", r.StatusCode)
 	}
-	// WebSocket without creds is rejected.
-	if _, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http")+"/caller/ws"+q, nil); err == nil {
-		t.Fatal("ws without creds accepted")
+	if _, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http")+"/caller/ws"+gameQuery, nil); err == nil {
+		t.Fatal("WebSocket without credentials accepted")
 	}
 }
 
-func TestBadParams(t *testing.T) {
-	ts, _ := setup(t)
-	for _, p := range []string{"?g=&h=ATL&a=BOS", "?g=a/b&h=ATL&a=BOS", "?g=g1&h=atl&a=BOS", "?g=g1&h=ATL&a=B",
-		"?g=" + strings.Repeat("x", 33) + "&h=ATL&a=BOS", "?g=g1&h=ATL"} {
-		if r := get(t, ts, "/caller/ws"+p, "caller", "cpass", nil); r.StatusCode != 400 {
-			t.Errorf("%s: %d", p, r.StatusCode)
+func TestBadGameParams(t *testing.T) {
+	ts, _, _ := startServer(t)
+	for _, query := range []string{
+		"?game=&home=ATL&away=BOS",
+		"?game=a/b&home=ATL&away=BOS",
+		"?game=g1&home=atl&away=BOS",
+		"?game=g1&home=ATL&away=B",
+		"?game=" + strings.Repeat("x", 33) + "&home=ATL&away=BOS",
+		"?game=g1&home=ATL",
+		"?g=g1&h=ATL&a=BOS", // the old parameter names
+	} {
+		if r := get(t, ts, "/caller/ws"+query, "caller", "cpass", nil); r.StatusCode != 400 {
+			t.Errorf("caller %s: %d", query, r.StatusCode)
 		}
-		if r := get(t, ts, "/trader/ws"+p, "trader", "tpass", nil); r.StatusCode != 400 {
-			t.Errorf("trader %s: %d", p, r.StatusCode)
+		if r := get(t, ts, "/trader/ws"+query, "trader", "tpass", nil); r.StatusCode != 400 {
+			t.Errorf("trader %s: %d", query, r.StatusCode)
 		}
 	}
 }
 
 func TestGameFlow(t *testing.T) {
-	ts, dir := setup(t)
+	ts, dataDir, _ := startServer(t)
 
-	tr := dial(t, ts, "/trader/ws"+q, "trader", "tpass")
-	h := tr.expect("hist")
-	if h.Caller || len(h.Evs) != 1 || parseLine(t, h.Evs[0]).Meta == nil {
-		t.Fatalf("trader hist: %+v", h)
-	}
-
-	ca := dial(t, ts, "/caller/ws"+q, "caller", "cpass")
-	h = ca.expect("hist")
-	m := parseLine(t, h.Evs[0])
-	if !h.Caller || len(h.Evs) != 1 || m.Meta == nil || m.Meta.G != "g1" || m.Meta.H != "ATL" || m.Meta.A != "BOS" || m.R == 0 {
-		t.Fatalf("caller hist: %+v %+v", h, m)
-	}
-	if on := tr.expect("caller"); !on.On {
-		t.Fatal("caller on")
+	trader := dial(t, ts, "/trader/ws"+gameQuery, "trader", "tpass")
+	if history := trader.expect("history"); history.CallerConnected || history.Events == nil || len(history.Events) != 0 {
+		t.Fatalf("trader history: %+v", history)
 	}
 
-	ca.send(ev(1, "H"))
-	if a := ca.expect("ack"); a.S != 1 {
-		t.Fatalf("ack %d", a.S)
+	caller := dial(t, ts, "/caller/ws"+gameQuery, "caller", "cpass")
+	if history := caller.expect("history"); !history.CallerConnected || len(history.Events) != 0 {
+		t.Fatalf("caller history: %+v", history)
 	}
-	ca.send(ev(2, "GH"))
-	ca.expect("ack")
-	ca.send(ev(2, "GH")) // duplicate: acked, not logged
-	if a := ca.expect("ack"); a.S != 2 {
-		t.Fatalf("dup ack %d", a.S)
+	if status := trader.expect("caller_status"); !status.Connected {
+		t.Fatal("caller should show as connected")
 	}
-	ca.send(ev(3, "ZZ"))                                                          // invalid code
-	ca.send(`{"s":3,"e":"U","t":1,"z":{}}`)                                       // U without x
-	ca.send(`{"s":3,"e":"H","t":1,"z":[]}`)                                       // z not an object
-	ca.send(`{"s":3,"e":"H","t":1,"z":{"q":"` + strings.Repeat("x", 200) + `"}}`) // z too big
-	ca.send(`{"s":0,"e":"H","t":1,"z":{}}`)                                       // bad seq
-	ca.send(`not json`)
-	ca.send(`{"s":3,"e":"U","t":1765213456999,"x":2,"z":{"p":"H","l":1,"h":0,"a":0,"f":""}}`)
-	if a := ca.expect("ack"); a.S != 3 { // invalid events above got no ack
-		t.Fatalf("ack after invalid: %d", a.S)
+
+	caller.send(event(1, "danger", ""))
+	if ack := caller.expect("ack"); ack.Seq != 1 {
+		t.Fatalf("ack %d", ack.Seq)
+	}
+	caller.send(goal(2))
+	caller.expect("ack")
+	caller.send(goal(2)) // a duplicate: acknowledged, not logged
+	if ack := caller.expect("ack"); ack.Seq != 2 {
+		t.Fatalf("duplicate ack %d", ack.Seq)
+	}
+	for _, invalid := range []string{
+		event(3, "nonsense", ""),                            // unknown type
+		event(3, "undo", ""),                                // undo without undoes
+		event(3, "goal", ""),                                // goal without a team
+		`{"seq":3,"type":"danger","tappedAt":1,"state":[]}`, // state not an object
+		`{"seq":3,"type":"danger","tappedAt":1,"state":{"x":"` + strings.Repeat("x", maxStateBytes) + `"}}`, // state too big
+		event(0, "danger", ""), // bad seq
+		`not json`,
+	} {
+		caller.send(invalid)
+	}
+	caller.send(event(3, "undo", `"undoes":2`))
+	if ack := caller.expect("ack"); ack.Seq != 3 { // the invalid events above got no ack
+		t.Fatalf("ack after invalid events: %d", ack.Seq)
 	}
 
 	for _, want := range []struct {
-		s int64
-		e string
-	}{{1, "H"}, {2, "GH"}, {3, "U"}} {
-		l := parseLine(t, tr.expect("ev").Ev)
-		if l.S != want.s || l.E != want.e || l.R == 0 {
-			t.Fatalf("trader ev: %+v", l)
+		seq       int64
+		eventType string
+	}{{1, "danger"}, {2, "goal"}, {3, "undo"}} {
+		line := parseLogLine(t, trader.expect("event").Event)
+		if line.Seq != want.seq || line.Type != want.eventType || line.ReceivedAt == 0 {
+			t.Fatalf("trader event: %+v", line)
 		}
-		if l.E == "U" && (l.X == nil || *l.X != 2) {
-			t.Fatalf("undo x: %+v", l)
+		if line.Type == "undo" && line.Undoes != 2 {
+			t.Fatalf("undo: %+v", line)
 		}
 	}
 
-	late := dial(t, ts, "/trader/ws"+q, "trader", "tpass")
-	if h := late.expect("hist"); !h.Caller || len(h.Evs) != 4 {
-		t.Fatalf("late hist: %d", len(h.Evs))
+	lateTrader := dial(t, ts, "/trader/ws"+gameQuery, "trader", "tpass")
+	if history := lateTrader.expect("history"); !history.CallerConnected || len(history.Events) != 3 {
+		t.Fatalf("late trader history: %d events", len(history.Events))
 	}
 
-	// On disk: meta + one line per event, with stable field order.
-	b, _ := os.ReadFile(filepath.Join(dir, "g1.jsonl"))
-	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-	if len(lines) != 4 || !strings.HasPrefix(lines[0], `{"meta":{"g":"g1","h":"ATL","a":"BOS"},"r":`) ||
-		!strings.HasPrefix(lines[2], `{"s":2,"e":"GH","t":1765213456002,"r":`) || !strings.Contains(lines[3], `,"x":2,"z":{`) {
-		t.Fatalf("log file:\n%s", b)
+	// On disk: the game line, then one line per event, fields in a fixed order.
+	lines := readLogLines(t, dataDir, "g1")
+	if len(lines) != 4 ||
+		!strings.HasPrefix(lines[0], `{"game":{"id":"g1","home":"ATL","away":"BOS"},"createdAt":`) ||
+		!strings.HasPrefix(lines[2], `{"seq":2,"type":"goal","team":"home","tappedAt":1765213456002,"receivedAt":`) ||
+		!strings.Contains(lines[3], `"type":"undo","undoes":2,"tappedAt":`) ||
+		!strings.Contains(lines[3], `,"state":{"period":"P1"`) {
+		t.Fatalf("log file:\n%s", strings.Join(lines, "\n"))
+	}
+	if parseLogLine(t, []byte(lines[0])).CreatedAt == 0 {
+		t.Fatal("game line without createdAt")
 	}
 
-	// Caller disconnects: traders see caller off.
-	ca.c.Close(websocket.StatusNormalClosure, "")
-	if off := tr.expect("caller"); off.On {
-		t.Fatal("caller off")
+	// The caller leaves: traders see it.
+	caller.ws.Close(websocket.StatusNormalClosure, "")
+	if status := trader.expect("caller_status"); status.Connected {
+		t.Fatal("caller should show as gone")
 	}
 
-	// Logs endpoints.
+	// Log downloads.
 	r := get(t, ts, "/trader/logs/", "trader", "tpass", nil)
 	var ids []string
 	json.NewDecoder(r.Body).Decode(&ids)
 	if len(ids) != 1 || ids[0] != "g1" {
-		t.Fatalf("logs list: %v", ids)
+		t.Fatalf("log list: %v", ids)
 	}
 	r = get(t, ts, "/trader/logs/g1.jsonl", "trader", "tpass", nil)
 	body, _ := io.ReadAll(r.Body)
-	if r.StatusCode != 200 || r.Header.Get("Content-Type") != "application/x-ndjson" || string(body) != string(b) {
-		t.Fatalf("log file: %d %q", r.StatusCode, r.Header.Get("Content-Type"))
+	if r.StatusCode != 200 || r.Header.Get("Content-Type") != "application/x-ndjson" || string(body) != strings.Join(lines, "\n")+"\n" {
+		t.Fatalf("log file download: %d %q", r.StatusCode, r.Header.Get("Content-Type"))
 	}
 	if r := get(t, ts, "/trader/logs/nope.jsonl", "trader", "tpass", nil); r.StatusCode != 404 {
 		t.Fatalf("missing log: %d", r.StatusCode)
 	}
 	if r := get(t, ts, "/trader/logs/g1.jsonl", "", "", nil); r.StatusCode != 401 {
-		t.Fatalf("log unauth: %d", r.StatusCode)
+		t.Fatalf("log without login: %d", r.StatusCode)
 	}
 }
 
-func TestReload(t *testing.T) {
-	ts, dir, srv := setupS(t)
-	ca := dial(t, ts, "/caller/ws"+q, "caller", "cpass")
-	ca.expect("hist")
-	for s := int64(1); s <= 3; s++ {
-		ca.send(ev(s, "GH"))
-		ca.expect("ack")
+func TestReloadAfterCrash(t *testing.T) {
+	ts, dataDir, s := startServer(t)
+	caller := dial(t, ts, "/caller/ws"+gameQuery, "caller", "cpass")
+	caller.expect("history")
+	for seq := int64(1); seq <= 3; seq++ {
+		caller.send(goal(seq))
+		caller.expect("ack")
 	}
-	ca.c.Close(websocket.StatusNormalClosure, "")
-	waitEvicted(t, srv)
+	caller.ws.Close(websocket.StatusNormalClosure, "")
+	waitUnloaded(t, s)
 
-	// Simulate a crash mid-write: partial trailing line.
-	f, _ := os.OpenFile(filepath.Join(dir, "g1.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
-	f.WriteString(`{"s":4,"e":"B`)
-	f.Close()
+	// A crash mid-write leaves a partial last line.
+	file, _ := os.OpenFile(filepath.Join(dataDir, "g1.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	file.WriteString(`{"seq":4,"type":"g`)
+	file.Close()
 
-	ca = dial(t, ts, "/caller/ws"+q, "caller", "cpass")
-	if h := ca.expect("hist"); len(h.Evs) != 4 {
-		t.Fatalf("reloaded hist: %d", len(h.Evs))
+	caller = dial(t, ts, "/caller/ws"+gameQuery, "caller", "cpass")
+	if history := caller.expect("history"); len(history.Events) != 3 {
+		t.Fatalf("history after reload: %d events", len(history.Events))
 	}
-	ca.send(ev(3, "GH")) // duplicate of a reloaded event
-	ca.expect("ack")
-	ca.send(ev(4, "D0"))
-	ca.expect("ack")
+	caller.send(goal(3)) // a duplicate of a reloaded event
+	caller.expect("ack")
+	caller.send(event(4, "safe", ""))
+	caller.expect("ack")
 
-	b, _ := os.ReadFile(filepath.Join(dir, "g1.jsonl"))
-	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-	if len(lines) != 6 || lines[4] != `{"s":4,"e":"B` || !strings.HasPrefix(lines[5], `{"s":4,"e":"D0"`) {
-		t.Fatalf("log after reload:\n%s", b)
+	lines := readLogLines(t, dataDir, "g1")
+	if len(lines) != 6 || lines[4] != `{"seq":4,"type":"g` || !strings.HasPrefix(lines[5], `{"seq":4,"type":"safe"`) {
+		t.Fatalf("log after reload:\n%s", strings.Join(lines, "\n"))
 	}
 }
 
-// waitEvicted waits until the server has dropped the game from memory.
-func waitEvicted(t *testing.T, s *server) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		s.mu.Lock()
-		n := len(s.games)
-		s.mu.Unlock()
-		if n == 0 {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("game not evicted")
-}
+// Events arrive on both channels: HTTP alone works, either copy is acknowledged, a gap is refused.
+func TestTwoChannels(t *testing.T) {
+	ts, dataDir, s := startServer(t)
 
-func post(t *testing.T, ts *httptest.Server, path, body, user, pass string) (int, string) {
-	t.Helper()
-	req, _ := http.NewRequest("POST", ts.URL+path, strings.NewReader(body))
-	if user != "" {
-		req.SetBasicAuth(user, pass)
+	if status, _ := post(t, ts, "/caller/event"+gameQuery, event(1, "danger", ""), "", ""); status != 401 {
+		t.Fatalf("post without login: %d", status)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	if status, _ := post(t, ts, "/caller/event"+gameQuery, event(1, "danger", ""), "trader", "tpass"); status != 401 {
+		t.Fatalf("post as trader: %d", status)
 	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(b)
-}
-
-// Events arrive on both channels: HTTP alone works, either copy is acked, a gap is refused.
-func TestRedundantPost(t *testing.T) {
-	ts, dir, srv := setupS(t)
-
-	if c, _ := post(t, ts, "/caller/ev"+q, tf(1, "H"), "", ""); c != 401 {
-		t.Fatalf("unauth post: %d", c)
+	if status, _ := post(t, ts, "/caller/event?game=g1&home=atl&away=BOS", event(1, "danger", ""), "caller", "cpass"); status != 400 {
+		t.Fatalf("bad params: %d", status)
 	}
-	if c, _ := post(t, ts, "/caller/ev"+q, tf(1, "H"), "trader", "tpass"); c != 401 {
-		t.Fatalf("trader post: %d", c)
-	}
-	if c, _ := post(t, ts, "/caller/ev?g=g1&h=atl&a=BOS", tf(1, "H"), "caller", "cpass"); c != 400 {
-		t.Fatalf("bad params: %d", c)
-	}
-	if c, _ := post(t, ts, "/caller/ev"+q, tf(1, "ZZ"), "caller", "cpass"); c != 400 {
-		t.Fatalf("bad event: %d", c)
+	if status, _ := post(t, ts, "/caller/event"+gameQuery, event(1, "nonsense", ""), "caller", "cpass"); status != 400 {
+		t.Fatalf("bad event: %d", status)
 	}
 
-	// HTTP only (no WebSocket open): logged, acked, game evicted afterwards.
-	if c, b := post(t, ts, "/caller/ev"+q, tf(1, "H"), "caller", "cpass"); c != 204 || b != "" {
-		t.Fatalf("post 1: %d %s", c, b)
+	// HTTP only (no WebSocket open): logged, acknowledged, game closed afterwards.
+	if status, body := post(t, ts, "/caller/event"+gameQuery, event(1, "danger", ""), "caller", "cpass"); status != 204 || body != "" {
+		t.Fatalf("post 1: %d %s", status, body)
 	}
-	waitEvicted(t, srv)
-	if c, _ := post(t, ts, "/caller/ev"+q, tf(3, "GH"), "caller", "cpass"); c != 409 {
-		t.Fatalf("gap: %d", c)
+	waitUnloaded(t, s)
+	if status, _ := post(t, ts, "/caller/event"+gameQuery, goal(3), "caller", "cpass"); status != 409 {
+		t.Fatalf("gap: %d", status)
 	}
 
-	tr := dial(t, ts, "/trader/ws"+q, "trader", "tpass")
-	if h := tr.expect("hist"); len(h.Evs) != 2 {
-		t.Fatalf("hist after post: %d", len(h.Evs))
+	trader := dial(t, ts, "/trader/ws"+gameQuery, "trader", "tpass")
+	if history := trader.expect("history"); len(history.Events) != 1 {
+		t.Fatalf("history after the post: %d events", len(history.Events))
 	}
-	ca := dial(t, ts, "/caller/ws"+q, "caller", "cpass")
-	ca.expect("hist")
-	tr.expect("caller")
+	caller := dial(t, ts, "/caller/ws"+gameQuery, "caller", "cpass")
+	caller.expect("history")
+	trader.expect("caller_status")
 
-	// Same frame on both channels: logged once, both acked.
-	ca.send(tf(2, "GH"))
-	if a := ca.expect("num"); a.S != 2 {
-		t.Fatalf("ack %d", a.S)
+	// The same event on both channels: logged once, both acknowledged.
+	caller.send(goal(2))
+	if ack := caller.expect("ack"); ack.Seq != 2 {
+		t.Fatalf("ack %d", ack.Seq)
 	}
-	if c, b := post(t, ts, "/caller/ev"+q, tf(2, "GH"), "caller", "cpass"); c != 204 || b != "" {
-		t.Fatalf("dup post: %d %s", c, b)
+	if status, body := post(t, ts, "/caller/event"+gameQuery, goal(2), "caller", "cpass"); status != 204 || body != "" {
+		t.Fatalf("duplicate post: %d %s", status, body)
 	}
-	// HTTP copy of 4 overtakes the WebSocket copy of 3: 4 is refused, then accepted after 3.
-	if c, _ := post(t, ts, "/caller/ev"+q, tf(4, "D0"), "caller", "cpass"); c != 409 {
-		t.Fatalf("overtaking post: %d", c)
+	// The HTTP copy of 4 overtakes the WebSocket copy of 3: 4 is refused, then accepted after 3.
+	if status, _ := post(t, ts, "/caller/event"+gameQuery, event(4, "safe", ""), "caller", "cpass"); status != 409 {
+		t.Fatalf("overtaking post: %d", status)
 	}
-	ca.send(tf(4, "D0")) // also a gap on the WebSocket: no ack
-	ca.send(tf(3, "GH"))
-	if a := ca.expect("num"); a.S != 3 {
-		t.Fatalf("ack %d", a.S)
+	caller.send(event(4, "safe", "")) // also a gap on the WebSocket: no ack
+	caller.send(goal(3))
+	if ack := caller.expect("ack"); ack.Seq != 3 {
+		t.Fatalf("ack %d", ack.Seq)
 	}
-	if c, b := post(t, ts, "/caller/ev"+q, tf(4, "D0"), "caller", "cpass"); c != 204 || b != "" {
-		t.Fatalf("post 4: %d %s", c, b)
+	if status, body := post(t, ts, "/caller/event"+gameQuery, event(4, "safe", ""), "caller", "cpass"); status != 204 || body != "" {
+		t.Fatalf("post 4: %d %s", status, body)
 	}
-	for _, s := range []int64{2, 3, 4} {
-		if l := parseLine(t, tr.expect("ev").Ev); l.S != s {
-			t.Fatalf("trader ev %d, want %d", l.S, s)
+	for _, seq := range []int64{2, 3, 4} {
+		if line := parseLogLine(t, trader.expect("event").Event); line.Seq != seq {
+			t.Fatalf("trader event %d, want %d", line.Seq, seq)
 		}
 	}
 
-	b, _ := os.ReadFile(filepath.Join(dir, "g1.jsonl"))
-	if n := strings.Count(string(b), "\n"); n != 5 {
-		t.Fatalf("log lines %d:\n%s", n, b)
+	if lines := readLogLines(t, dataDir, "g1"); len(lines) != 5 {
+		t.Fatalf("%d log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 }
 
-// Text frames: validation, bare acks, z logged as an opaque JSON string.
-func TestTextFrame(t *testing.T) {
-	ts, dir := setup(t)
-	ca := dial(t, ts, "/caller/ws"+q, "caller", "cpass")
-	ca.expect("hist")
-	for _, bad := range []string{
-		"1,ZZ,5,,H,0,1,0,0,0,0,",              // bad code
-		"1,H,5,,",                             // empty z
-		"1,H,5,H,0,1,0,0,0,0,",                // too few fields: z would start at x
-		"0,H,5,,H,0,1,0,0,0,0,",               // bad seq
-		"1,H,x,,H,0,1,0,0,0,0,",               // bad time
-		"1,U,5,,H,0,1,0,0,0,0,",               // U without x
-		"1,H,5,1,H,0,1,0,0,0,0,",              // x on a non-U
-		"1,H,5,,H" + strings.Repeat("x", 200), // z too big
-		"1,H,5,,\xff",                         // not UTF-8
-	} {
-		ca.send(bad)
-	}
-	ca.send("1,H,1765213456001,,H,0,1,0,0,0,0,")
-	ca.send(`2,U,1765213456002,1,"q",0,1,0,0,0,0,`) // z is opaque, quotes are escaped in the log
-	for _, want := range []int64{1, 2} {
-		if a := ca.expect("num"); a.S != want { // the invalid frames got no ack
-			t.Fatalf("ack %d, want %d", a.S, want)
-		}
-	}
-	b, _ := os.ReadFile(filepath.Join(dir, "g1.jsonl"))
-	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-	if len(lines) != 3 || !strings.HasPrefix(lines[1], `{"s":1,"e":"H","t":1765213456001,"r":`) ||
-		!strings.HasSuffix(lines[1], `,"z":"H,0,1,0,0,0,0,"}`) || !strings.HasSuffix(lines[2], `,"x":1,"z":"\"q\",0,1,0,0,0,0,"}`) {
-		t.Fatalf("log:\n%s", b)
-	}
-}
-
-// A caller reconnecting with since=<acked> gets only the newer lines.
+// A caller reconnecting with afterSeq=<its highest acknowledged seq> gets only the newer events.
 func TestResume(t *testing.T) {
-	ts, _ := setup(t)
-	ca := dial(t, ts, "/caller/ws"+q, "caller", "cpass")
-	ca.expect("hist")
-	for s := int64(1); s <= 5; s++ {
-		ca.send(tf(s, "GH"))
-		ca.expect("num")
+	ts, _, _ := startServer(t)
+	caller := dial(t, ts, "/caller/ws"+gameQuery, "caller", "cpass")
+	caller.expect("history")
+	for seq := int64(1); seq <= 5; seq++ {
+		caller.send(goal(seq))
+		caller.expect("ack")
 	}
 	for _, c := range []struct {
-		since    string
-		from     int64
-		n        int
-		firstSeq int64
+		afterSeq        string
+		resumedAfterSeq int64
+		events          int
+		firstSeq        int64
 	}{
-		{"3", 3, 2, 4},  // lines 4, 5
+		{"3", 3, 2, 4},  // events 4 and 5
 		{"5", 5, 0, 0},  // up to date
-		{"0", 0, 6, 0},  // full (meta + 5)
-		{"9", 0, 6, 0},  // ahead of the log (log lost): full
-		{"-1", 0, 6, 0}, // junk: full
-		{"x", 0, 6, 0},
+		{"0", 0, 5, 1},  // everything
+		{"9", 0, 5, 1},  // ahead of the log (the log was lost): everything
+		{"-1", 0, 5, 1}, // junk: everything
+		{"x", 0, 5, 1},
 	} {
-		c2 := dial(t, ts, "/caller/ws"+q+"&since="+c.since, "caller", "cpass")
-		h := c2.expect("hist")
-		if h.From != c.from || len(h.Evs) != c.n || (c.firstSeq > 0 && parseLine(t, h.Evs[0]).S != c.firstSeq) {
-			t.Fatalf("since=%s: from %d, %d lines", c.since, h.From, len(h.Evs))
+		resumed := dial(t, ts, "/caller/ws"+gameQuery+"&afterSeq="+c.afterSeq, "caller", "cpass")
+		history := resumed.expect("history")
+		if history.ResumedAfterSeq != c.resumedAfterSeq || len(history.Events) != c.events ||
+			(c.firstSeq > 0 && parseLogLine(t, history.Events[0]).Seq != c.firstSeq) {
+			t.Fatalf("afterSeq=%s: resumedAfterSeq %d, %d events", c.afterSeq, history.ResumedAfterSeq, len(history.Events))
 		}
-		c2.c.Close(websocket.StatusNormalClosure, "")
-	}
-	// Same over HTTP (used when the WebSocket can't connect).
-	r := get(t, ts, "/caller/hist"+q+"&since=3", "caller", "cpass", nil)
-	var hh msg
-	json.NewDecoder(r.Body).Decode(&hh)
-	json.Unmarshal(hh.Ev, &hh.Evs)
-	if r.StatusCode != 200 || hh.K != "hist" || hh.From != 3 || len(hh.Evs) != 2 || r.Header.Get("Cache-Control") != "no-store" {
-		t.Fatalf("http hist: %d %+v", r.StatusCode, hh)
-	}
-	if r := get(t, ts, "/caller/hist"+q, "trader", "tpass", nil); r.StatusCode != 401 {
-		t.Fatalf("http hist as trader: %d", r.StatusCode)
-	}
-	// Traders always get the whole log.
-	tr := dial(t, ts, "/trader/ws"+q+"&since=3", "trader", "tpass")
-	if h := tr.expect("hist"); h.From != 0 || len(h.Evs) != 6 {
-		t.Fatalf("trader hist: from %d, %d lines", h.From, len(h.Evs))
-	}
-}
-
-// ubiqEv builds one Ubiq /event entry (participants: away first, by priority).
-func ubiqEv(id int64, comp string, start time.Time, state, away, home string, rot int64) map[string]any {
-	return map[string]any{
-		"id": id, "competition": map[string]any{"name": comp}, "state": state, "rotationNumber": rot,
-		"startTime":    start.UTC().Format("2006-01-02T15:04:05.0000000Z"),
-		"participants": []map[string]any{{"priority": 2, "shortName": home}, {"priority": 1, "shortName": away}},
-	}
-}
-
-func TestScheduleGames(t *testing.T) {
-	at := func(s string) time.Time { v, _ := time.ParseInLocation("2006-01-02 15:04", s, eastern); return v }
-	var evs []ubiqEvent
-	b, _ := json.Marshal([]map[string]any{
-		ubiqEv(3, "NHL", at("2026-12-10 21:07"), "PENDING", "NAS", "VAN", 43),
-		ubiqEv(1, "NHL", at("2026-12-10 19:07"), "PENDING", "VGK", "OTT", 29),
-		ubiqEv(2, "NHL", at("2026-12-10 19:07"), "PENDING", "ANA", "MTL", 27),
-		ubiqEv(4, "NHL", at("2026-12-09 19:07"), "FINAL", "DET", "NJD", 21),   // yesterday, over
-		ubiqEv(5, "NHL", at("2026-12-09 22:37"), "STARTED", "SJS", "LAK", 25), // yesterday, still on
-		ubiqEv(6, "NHL", at("2026-12-11 19:07"), "PENDING", "BOS", "TAM", 33), // tomorrow
-		ubiqEv(7, "American Hockey League", at("2026-12-10 19:00"), "PENDING", "Utica Comets", "Laval Rocket", 1),
-		ubiqEv(8, "NHL", at("2026-12-10 19:00"), "PENDING", "Bad Name", "OTT", 9), // not a team code
-	})
-	if err := json.Unmarshal(b, &evs); err != nil {
-		t.Fatal(err)
-	}
-	evs = append(evs, ubiqEvent{ID: 9, StartTime: "garbage"})
-	got := scheduleGames(evs, "2026-12-10")
-	var ids []string
-	for _, g := range got {
-		ids = append(ids, g.ID)
-	}
-	if strings.Join(ids, ",") != "5,2,1,3" {
-		t.Fatalf("ids %v", ids)
-	}
-	if g := got[1]; g.H != "MTL" || g.A != "ANA" || g.St != "PENDING" || g.Rot != 27 || g.T != at("2026-12-10 19:07").UnixMilli() {
-		t.Fatalf("game %+v", g)
-	}
-}
-
-func TestSchedule(t *testing.T) {
-	ts, _, s := setupS(t)
-	if r := get(t, ts, "/caller/schedule", "caller", "cpass", nil); r.StatusCode != 503 {
-		t.Fatalf("unconfigured: %d", r.StatusCode)
-	}
-	now := time.Now().In(eastern)
-	var gotQuery url.Values
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if u, p, ok := r.BasicAuth(); !ok || u != "uu" || p != "up" {
-			w.WriteHeader(401)
-			return
-		}
-		gotQuery = r.URL.Query()
-		json.NewEncoder(w).Encode([]map[string]any{ubiqEv(319527, "NHL", now, "PENDING", "VGK", "OTT", 27)})
-	}))
-	defer up.Close()
-	s.ubiq.url, s.ubiq.user, s.ubiq.pass = up.URL+"/event/", "uu", "up"
-
-	if r := get(t, ts, "/caller/schedule", "", "", nil); r.StatusCode != 401 {
-		t.Fatalf("no auth: %d", r.StatusCode)
-	}
-	for _, p := range []string{"/caller/schedule", "/trader/schedule"} {
-		user, pass := "caller", "cpass"
-		if strings.HasPrefix(p, "/trader") {
-			user, pass = "trader", "tpass"
-		}
-		r := get(t, ts, p, user, pass, nil)
-		var d struct {
-			Date  string
-			Games []schedGame
-		}
-		if r.StatusCode != 200 || json.NewDecoder(r.Body).Decode(&d) != nil {
-			t.Fatalf("%s: %d", p, r.StatusCode)
-		}
-		if d.Date != now.Format(time.DateOnly) || len(d.Games) != 1 || d.Games[0].ID != "319527" || d.Games[0].H != "OTT" || d.Games[0].A != "VGK" {
-			t.Fatalf("%s: %+v", p, d)
-		}
-	}
-	if gotQuery.Get("from") != now.AddDate(0, 0, -1).Format(time.DateOnly) || gotQuery.Get("to") != now.AddDate(0, 0, 2).Format(time.DateOnly) || gotQuery.Get("sport") != "hockey" {
-		t.Fatalf("query %v", gotQuery)
+		resumed.ws.Close(websocket.StatusNormalClosure, "")
 	}
 
-	s.ubiq.pass = "wrong"
-	if r := get(t, ts, "/caller/schedule", "caller", "cpass", nil); r.StatusCode != 502 {
-		t.Fatalf("upstream 401: %d", r.StatusCode)
+	// The same over HTTP (used when the WebSocket can't connect).
+	r := get(t, ts, "/caller/history"+gameQuery+"&afterSeq=3", "caller", "cpass", nil)
+	var history serverMessage
+	json.NewDecoder(r.Body).Decode(&history)
+	if r.StatusCode != 200 || history.Type != "history" || history.ResumedAfterSeq != 3 || len(history.Events) != 2 ||
+		r.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("HTTP history: %d %+v", r.StatusCode, history)
+	}
+	if r := get(t, ts, "/caller/history"+gameQuery, "trader", "tpass", nil); r.StatusCode != 401 {
+		t.Fatalf("HTTP history as trader: %d", r.StatusCode)
+	}
+
+	// Traders always get everything.
+	trader := dial(t, ts, "/trader/ws"+gameQuery+"&afterSeq=3", "trader", "tpass")
+	if history := trader.expect("history"); history.ResumedAfterSeq != 0 || len(history.Events) != 5 {
+		t.Fatalf("trader history: resumedAfterSeq %d, %d events", history.ResumedAfterSeq, len(history.Events))
 	}
 }

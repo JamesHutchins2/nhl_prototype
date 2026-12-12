@@ -2,7 +2,7 @@
 
 A tiny prototype for relaying live NHL game events from a courtside "caller" (phone, home-screen web app) to "trader" browsers in real time.
 One Go binary with the web pages embedded. It authenticates, validates, appends each event to a per-game log file, fsyncs it, and broadcasts it over WebSockets.
-See `v1_spec.md` for requirements and `ARCHITECTURE.md` for the full contract (routes, WebSocket protocol, **event-code table**, log format).
+See `v1_spec.md` for the original brief, `ARCHITECTURE.md` for the full contract (routes, messages, **event types**, log format) and `STATES.md` for every game state.
 
 ## Run locally
 
@@ -52,8 +52,22 @@ The schedule comes from the Ubiq API (`UBIQ_API_USERNAME` / `UBIQ_API_PASSWORD`,
 BASE_URL=https://<app-name>.fly.dev TRADER_PASS=... scripts/pull_logs.sh [out_dir]   # default out_dir: ./logs
 ```
 
-Each line of a log is one JSON object: the first is `{"meta":{"g","h","a"},"r":…}`, then one line per event, `{"s","e","t","r","x"?,"z"}`.
-Times are Unix ms: `t` is the phone tap time and `r` is when the server received it. Event codes are listed in `ARCHITECTURE.md`.
+Each line of a log is one JSON object. The first describes the game, `{"game":{"id","home","away"},"createdAt"}`; then one line per
+event, for example:
+
+```json
+{"seq":42,"type":"goal","team":"home","tappedAt":1765213456123,"receivedAt":1765213456178,"state":{"period":"P2","safety":"danger","score":{"home":3,"away":1},…}}
+```
+
+Times are Unix ms: `tappedAt` is the phone tap time and `receivedAt` is when the server received it. Event types are listed in `ARCHITECTURE.md`.
+
+### Logs from before the readable format
+
+Logs written by the old short-code format (`{"s":42,"e":"GH",…,"z":",D,2,3,1,…"}`) can be converted once:
+
+```sh
+docker run --rm -v "$PWD":/src -w /src golang:1-alpine go run ./scripts/convert_logs <old_dir> <new_dir>
+```
 
 ## Caller guide
 

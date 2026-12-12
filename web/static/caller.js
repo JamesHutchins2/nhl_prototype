@@ -1,388 +1,456 @@
-// Caller game page. Game logic lives in common.js (NBA.reduce); this file is UI + offline queue + transport.
-// Every event frame goes out twice with identical bytes: on the WebSocket and by HTTP POST (server dedupes by seq).
-// Frame = text `s,e,t,x,z` (x only for U, z = NBA.zStr snapshot). Acks: bare seq on the WebSocket, 204 on the POST.
+// Caller game page: the tapping screen, the offline queue, and delivery to the server.
+//
+// Game logic lives in rules.js. This file turns taps into events, keeps them on the phone (localStorage) until the server
+// has acknowledged them, and sends each one twice with identical JSON: on the WebSocket and by HTTP POST.
+// The server drops duplicates by seq. See ARCHITECTURE.md, "Delivery".
 'use strict';
 (function () {
-  const P = NBA.params();
-  if (!P.g || !P.h || !P.a) { location.replace('/caller/'); return; }
+  const params = Pages.gameParams();
+  if (!params.game || !params.home || !params.away) { location.replace('/caller/'); return; }
 
-  const teams = { H: P.h, A: P.a };
-  const KEY = 'ev:' + P.g;   // full event list for the game
-  const AKEY = 'ak:' + P.g;  // highest acked seq (only for the indicator before the first hist)
+  const EVENT = Rules.EVENT;
+  const teamNames = { home: params.home, away: params.away };
+  const EVENTS_KEY = 'events:' + params.game;      // localStorage: every event of this game
+  const ACKED_SEQ_KEY = 'ackedSeq:' + params.game; // localStorage: highest seq the server has acknowledged
+  const DOUBLE_TAP_GUARD_MS = 200;
   const $ = (id) => document.getElementById(id);
-  const other = (c) => (c === 'H' ? 'A' : c === 'A' ? 'H' : '');
 
-  let events = load();
-  let acked = +localStorage.getItem(AKEY) || 0;
-  let R = NBA.reduce(events);  // {stack, st}
-  let lastTap = -1e9;
-  let setupLeft = 'A', inSetup = false; // sides screen: team shown on the left (not sent until CONFIRM)
-  let real = null, heldHist = null;      // demo tour running: the real event list / a hist that arrived meanwhile
-  let penFor = null;                     // penalty-length popup open for this team ('H' / 'A'), else null
-  let gpOpen = false;                    // pulled-goalie bar opened into its two team buttons
+  // ---------- page state ----------
+  let events = loadEvents();                     // every event of the game, oldest first (undone ones included)
+  let ackedSeq = Number(localStorage.getItem(ACKED_SEQ_KEY)) || 0;
+  let game = Rules.applyEvents(events);          // { standing, state }
+  let lastTapTime = -Infinity;
+
+  // Screen-only state (never sent).
+  let sidesChoiceLeft = Rules.AWAY;  // sides screen: team shown on the left, sent only on CONFIRM
+  let sidesScreenShown = false;
+  let penaltyPopupTeam = null;       // the penalty-length popup is open for this team
+  let goalieBarOpen = false;         // the pulled-goalie bar is open into its two team buttons
+
+  // Demo tour (tour.js): while it runs the screen shows a scripted game; the real events wait here.
+  let realEventsDuringTour = null;
+  let historyHeldDuringTour = null;
 
   // ---------- storage ----------
-  function load() {
+  function loadEvents() {
     try {
-      const v = JSON.parse(localStorage.getItem(KEY));
-      return Array.isArray(v) ? v.sort((a, b) => a.s - b.s) : [];
-    } catch (_) { return []; }
-  }
-  function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(events)); localStorage.setItem(AKEY, String(acked)); } catch (_) {}
-  }
-  const maxSeq = () => (events.length ? events[events.length - 1].s : 0);
-  const top = () => R.stack[R.stack.length - 1];
-  const store = () => real || events;    // the real event list, also while the tour shows a scripted one
-  const pending = () => store().filter((x) => x.s > acked);
-  function label(ev) {
-    if (!ev) return '';
-    try {
-      const bySeq = {};
-      for (const x of events) bySeq[x.s] = x;
-      return NBA.label(ev, teams, bySeq);
-    } catch (_) { return ev.e; }
+      const saved = JSON.parse(localStorage.getItem(EVENTS_KEY));
+      return Array.isArray(saved) ? saved.sort((a, b) => a.seq - b.seq) : [];
+    } catch (_) {
+      return [];
+    }
   }
 
-  // ---------- validity (event-code table) ----------
-  function valid(e) {
-    const st = R.st, q = st.q;
-    if (e === 'U') return R.stack.length > 0;
-    if (e === 'LA' || e === 'LH') return R.stack.length === 0; // sides: only as the first event
-    if (/^Q[1-5]$/.test(e)) return +e[1] !== q;    // period select: any time
-    if (q === 5) {                                 // shootout: shooter -> SHOT START -> YES / NO
-      if (e === 'SH' || e === 'SA') return !st.shot && st.k !== e[1];
-      if (e === 'SS') return !!st.k && !st.shot;
-      if (e === 'SY' || e === 'SN') return st.shot;
-      return false;
-    }
-    if (e === 'D1') return q <= 3 && st.d !== 'D'; // danger / safe: regulation
-    if (e === 'D0') return q <= 3;                 // SAFE again while SAFE: allowed, re-sends SAFE to Ubiq
-    if (e === 'H' || e === 'A') return NBA.isOT(q) && st.p !== e; // possession: OT
-    if (/^DP[HA][245]$/.test(e)) return st.dp[e[2]];  // delayed penalty off, with its length: only while on
-    if (e === 'PL1') return !st.pl;                  // puck live / dead toggle: regulation and OT
-    if (e === 'PL0') return st.pl;
-    if (/^GP[HA][01]$/.test(e)) return st.gp[e[2]] !== (e[3] === '1'); // goalie pulled / back: regulation and OT
-    return /^(DP[HA][01]|RV[01]|G[HA])$/.test(e);
+  function saveEvents() {
+    try {
+      localStorage.setItem(EVENTS_KEY, JSON.stringify(events));
+      localStorage.setItem(ACKED_SEQ_KEY, String(ackedSeq));
+    } catch (_) { /* storage full or blocked: the events are still in memory */ }
   }
-  function codeOf(b) {
-    const e = b.dataset.e;
-    if (e === 'L') return 'L' + setupLeft; // CONFIRM on the sides screen
-    if (e === 'DPH' || e === 'DPA') return e + (R.st.dp[e[2]] ? '0' : '1'); // toggle: on -> off, off -> on
-    if (e === 'RV') return R.st.rv ? 'RV0' : 'RV1';
-    if (e === 'PL') return R.st.pl ? 'PL0' : 'PL1'; // puck toggle: live -> dead, dead -> live
-    if (e === 'GPH' || e === 'GPA') return e + (R.st.gp[e[2]] ? '0' : '1'); // toggle: pulled -> back, in -> pulled
-    if (/^P[245]$/.test(e)) return 'DP' + (penFor || '') + e[1]; // penalty-length popup: 2 / 4 / 5 min
-    return e;
+
+  const realEvents = () => realEventsDuringTour || events;
+  const lastSeq = () => (events.length ? events[events.length - 1].seq : 0);
+  const newestStandingEvent = () => game.standing[game.standing.length - 1];
+  const unacknowledgedEvents = () => realEvents().filter((event) => event.seq > ackedSeq);
+
+  function describe(event) {
+    if (!event) return '';
+    const eventsBySeq = {};
+    for (const each of events) eventsBySeq[each.seq] = each;
+    return Rules.describe(event, teamNames, eventsBySeq);
+  }
+
+  // ---------- buttons -> events ----------
+  // The event a button would send now. Toggles look at the current state to pick on or off.
+  function eventForButton(button) {
+    const team = button.dataset.team;
+    const state = game.state;
+    switch (button.dataset.action) {
+      case 'confirm-sides': return { type: EVENT.SIDES_CONFIRMED, leftTeam: sidesChoiceLeft };
+      case 'danger': return { type: EVENT.DANGER };
+      case 'safe': return { type: EVENT.SAFE };
+      case 'possession': return { type: EVENT.POSSESSION, team };
+      case 'goal': return { type: EVENT.GOAL, team };
+      case 'delayed-penalty':
+        // Ending a delayed penalty opens the penalty-length popup first (see the click handler).
+        return { type: state.delayedPenalty[team] ? EVENT.DELAYED_PENALTY_OFF : EVENT.DELAYED_PENALTY_ON, team };
+      case 'penalty-length':
+        return { type: EVENT.DELAYED_PENALTY_OFF, team: penaltyPopupTeam, minutes: Number(button.dataset.minutes) };
+      case 'review': return { type: state.potentialReview ? EVENT.REVIEW_OFF : EVENT.REVIEW_ON };
+      case 'puck': return { type: state.puckLive ? EVENT.PUCK_DEAD : EVENT.PUCK_LIVE };
+      case 'goalie': return { type: state.goaliePulled[team] ? EVENT.GOALIE_BACK : EVENT.GOALIE_PULLED, team };
+      case 'shootout-shooter': return { type: EVENT.SHOOTOUT_SHOOTER, team };
+      case 'shootout-shot-started': return { type: EVENT.SHOOTOUT_SHOT_STARTED };
+      case 'shootout-goal': return { type: EVENT.SHOOTOUT_GOAL };
+      case 'shootout-miss': return { type: EVENT.SHOOTOUT_MISS };
+      case 'undo': return { type: EVENT.UNDO };
+      default: return { type: '' };
+    }
   }
 
   // ---------- tap ----------
-  function tap(code) {
+  // Record a new event: store it, redraw, flash it, send it.
+  function tap(fields) {
     const now = performance.now();
-    if (real || now - lastTap < 200 || !valid(code)) return;
-    lastTap = now;
-    const ev = { s: maxSeq() + 1, e: code, t: Date.now() };
-    if (code === 'U') ev.x = top().s;
-    penFor = null; // a length was picked: the popup closes
-    gpOpen = false; // any tap closes the pulled-goalie bar back to one button
-    events.push(ev);
-    R = NBA.reduce(events);
-    ev.z = NBA.snapshot(R.st);
-    save();
+    const tooSoon = now - lastTapTime < DOUBLE_TAP_GUARD_MS; // a double tap must not send twice
+    if (realEventsDuringTour || tooSoon || !Rules.isAllowed(fields, game)) return;
+    lastTapTime = now;
+
+    const event = Object.assign({ seq: lastSeq() + 1 }, fields);
+    if (event.type === EVENT.UNDO) event.undoes = newestStandingEvent().seq;
+    event.tappedAt = Date.now();
+
+    penaltyPopupTeam = null; // a length was picked: the popup closes
+    goalieBarOpen = false;   // any tap closes the pulled-goalie bar
+    events.push(event);
+    game = Rules.applyEvents(events);
+    event.state = JSON.parse(JSON.stringify(game.state)); // a copy: the state after this event
+    saveEvents();
     render();
-    flash(ev);
-    send(ev);
+    flash(event);
+    send(event);
   }
 
-  document.addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-e]');
-    if (!b || b.disabled) return;
-    const code = codeOf(b);
-    if (/^DP[HA]0$/.test(code)) openPen(code[2]); // ending a delayed penalty: ask for its length first
-    else tap(code);
+  document.addEventListener('click', (click) => {
+    const button = click.target.closest('button[data-action]');
+    if (!button || button.disabled) return;
+    const event = eventForButton(button);
+    if (event.type === EVENT.DELAYED_PENALTY_OFF && !event.minutes) openPenaltyPopup(event.team);
+    else tap(event);
   });
 
-  // ---------- penalty-length popup (ending a delayed penalty) ----------
-  function openPen(c) {
-    if (real || !R.st.dp[c]) return;
-    penFor = c;
-    lastTap = performance.now(); // a double tap on the penalty button must not also pick a length
+  // ---------- penalty-length popup ----------
+  function openPenaltyPopup(team) {
+    if (realEventsDuringTour || !game.state.delayedPenalty[team]) return;
+    penaltyPopupTeam = team;
+    lastTapTime = performance.now(); // a double tap on the penalty button must not also pick a length
     render();
   }
-  function closePen() { penFor = null; render(); }
-  $('pcancel').addEventListener('click', closePen);
+  $('penalty-cancel-button').addEventListener('click', () => { penaltyPopupTeam = null; render(); });
 
-  // ---------- pulled goalie (the bar opens into one button per team; nothing is sent until a team is tapped) ----------
-  $('gpb').addEventListener('click', () => {
-    gpOpen = true;
-    lastTap = performance.now(); // a double tap on the bar must not also hit the team button that appears under it
+  // ---------- pulled-goalie bar ----------
+  $('goalie-open-button').addEventListener('click', () => {
+    goalieBarOpen = true;
+    lastTapTime = performance.now(); // a double tap on the bar must not also hit the team button that appears under it
     render();
   });
-  $('gpx').addEventListener('click', () => { gpOpen = false; render(); });
-  const qSel = $('q');
-  qSel.addEventListener('change', () => { tap(qSel.value); qSel.value = 'Q' + R.st.q; qSel.blur(); });
-  document.addEventListener('contextmenu', (e) => e.preventDefault());
-  document.addEventListener('gesturestart', (e) => e.preventDefault());
+  $('goalie-close-button').addEventListener('click', () => { goalieBarOpen = false; render(); });
+
+  // ---------- period dropdown ----------
+  const periodSelect = $('period-select');
+  periodSelect.addEventListener('change', () => {
+    tap({ type: EVENT.PERIOD_CHANGED, period: periodSelect.value });
+    periodSelect.value = game.state.period; // shows the period in force, also when the tap was refused
+    periodSelect.blur();
+  });
+
+  // ---------- sides screen ----------
+  $('flip-button').addEventListener('click', () => { sidesChoiceLeft = Rules.otherTeam(sidesChoiceLeft); render(); });
+
+  // No long-press menus or pinch zoom on the tapping screen.
+  document.addEventListener('contextmenu', (event) => event.preventDefault());
+  document.addEventListener('gesturestart', (event) => event.preventDefault());
+
+  // ---------- team names, logos and colours (set once) ----------
+  const looks = Teams.matchupLooks(params.home, params.away);
+  for (const element of document.querySelectorAll('[data-team-colour]')) {
+    const look = looks[element.dataset.teamColour];
+    element.classList.add('team-coloured');
+    element.style.setProperty('--team-background', look.background);
+    element.style.setProperty('--team-text', look.text);
+  }
+  for (const element of document.querySelectorAll('[data-team-name]')) {
+    const team = element.dataset.teamName;
+    element.textContent = teamNames[team];
+    if (!looks[team].logo) continue;
+    const logo = new Image();
+    logo.className = 'logo';
+    logo.alt = '';
+    logo.onerror = () => logo.remove(); // offline / CDN down: just the team code
+    logo.src = looks[team].logo;
+    element.prepend(logo);
+  }
+  const matchup = params.away + ' @ ' + params.home;
+  $('game-title').textContent = $('sides-title').textContent = matchup;
+  document.title = matchup + ' · Caller';
 
   // ---------- render ----------
-  const el = { conn: $('conn'), last: $('last'), undo: $('undo'), uc: $('uc'), reg: $('reg'), so: $('so'), flash: $('flash') };
-  const buttons = Array.from(document.querySelectorAll('button[data-e]'));
-  $('title').textContent = $('stitle').textContent = P.a + ' @ ' + P.h;
-  $('flip').addEventListener('click', () => { setupLeft = other(setupLeft); render(); });
-  // Team colours (picked per matchup for contrast): fill on [data-c] buttons and the sides screen; logo + code in [data-t].
-  const looks = NBA.matchLook(P.h, P.a);
-  const abbr = { A: P.a, H: P.h };
-  for (const btn of [...document.querySelectorAll('[data-c]'), $('sdA'), $('sdH')]) {
-    const look = looks[btn.dataset.c || btn.id.slice(-1)];
-    btn.classList.add('tc');
-    btn.style.setProperty('--tbg', look.bg);
-    btn.style.setProperty('--tfg', look.fg);
-  }
-  for (const name of [...document.querySelectorAll('[data-t]'), $('snA'), $('snH')]) {
-    const c = name.dataset.t || name.id.slice(-1);
-    name.textContent = abbr[c];
-    if (!looks[c].logo) continue;
-    const img = new Image();
-    img.className = 'logo';
-    img.alt = '';
-    img.onerror = () => img.remove(); // offline / CDN down: just the team code
-    img.src = looks[c].logo;
-    name.prepend(img);
-  }
-  document.title = P.a + ' @ ' + P.h + ' · Caller';
+  const actionButtons = Array.from(document.querySelectorAll('button[data-action]'));
+  const setText = (id, text) => { $(id).textContent = text; };
+  const setActive = (id, active) => { $(id).classList.toggle('active', active); };
 
   function render() {
-    const st = R.st, p = st.p;
-    // Sides screen: before the first event of a game, and again when UNDO takes the sides choice back.
-    const setup = R.stack.length === 0;
-    if (setup && !inSetup) { // start from the last confirmed choice, if any
-      const lastL = events.filter((x) => x.e === 'LA' || x.e === 'LH').pop();
-      setupLeft = lastL ? lastL.e[1] : 'A';
-    }
-    inSetup = setup;
-    $('setup').hidden = !setup;
-    $('sides').classList.toggle('flip', setupLeft === 'H');
-    const flip = NBA.leftTeam(st) === 'H'; // home buttons on the left (swaps every period)
-    el.reg.classList.toggle('flip', flip);
-    el.so.classList.toggle('flip', flip);
+    const state = game.state;
+    renderSidesScreen();
+
+    const homeOnLeft = Rules.leftTeam(state) === Rules.HOME; // teams change ends every period
+    for (const id of ['regulation-board', 'shootout-board', 'goalie-bar']) $(id).classList.toggle('home-on-left', homeOnLeft);
+
     // Regulation: DANGER / SAFE on top. OT: possession cards instead. Shootout: its own board.
-    const so = st.q === 5, ot = NBA.isOT(st.q);
-    el.reg.hidden = so;
-    el.so.hidden = !so;
-    $('dz').hidden = ot;
-    $('poss').hidden = !ot;
-    $('dD').classList.toggle('on', st.d === 'D');
-    $('dS').classList.toggle('on', st.d === 'S');
-    for (const c of ['A', 'H']) {
-      $('t' + c).classList.toggle('on', p === c);
-      $('c' + c).textContent = p === c ? 'POSSESSION' : '';
-      $('s' + c).textContent = st.sc[c];
-      $('k' + c).classList.toggle('on', st.k === c);
-      $('kc' + c).textContent = st.k === c ? 'SHOOTING' : '';
-      $('o' + c).textContent = st.so[c];
-    }
-    $('ss').classList.toggle('on', st.shot);
-    // Delayed penalty: names the team it is on; lit while active, with the state spelled out.
-    // Potential review (header): lit while on.
-    for (const c of ['A', 'H']) {
-      $('dp' + c).classList.toggle('on', st.dp[c]);
-      $('dpl' + c).textContent = 'DELAYED PEN ON ' + teams[c];
-      $('dps' + c).textContent = st.dp[c] ? 'ACTIVE · TAP TO END' : 'OFF';
-    }
-    $('rv').hidden = so; // regulation and OT only, as before
-    $('rv').classList.toggle('on', st.rv);
-    $('rv').setAttribute('aria-pressed', String(st.rv));
-    // Puck toggle (bottom bar): says the state in force, filled while live. Not in the shootout.
-    $('pk').hidden = so;
-    $('pk').classList.toggle('on', st.pl);
-    $('pk').setAttribute('aria-pressed', String(st.pl));
-    $('pkl').textContent = st.pl ? 'PUCK LIVE' : 'PUCK DEAD';
-    $('pk').querySelector('small').textContent = st.pl ? 'TAP FOR DEAD' : 'TAP FOR LIVE';
-    // Pulled goalie (bottom bar): closed = one button, lit amber and naming the team(s) while a goalie is pulled.
-    // Open = a toggle per team (ringed while pulled) + close. Not in the shootout.
-    if (so) gpOpen = false;
-    $('gp').hidden = so;
-    $('gp').classList.toggle('flip', flip);
-    $('gpb').hidden = gpOpen;
-    $('gpt').hidden = !gpOpen;
-    const pulled = ['A', 'H'].filter((c) => st.gp[c]);
-    $('gpb').classList.toggle('on', pulled.length > 0);
-    $('gpc').textContent = pulled.map((c) => teams[c] + ' PULLED').join(' · ');
-    for (const c of ['A', 'H']) {
-      $('gp' + c).classList.toggle('on', st.gp[c]);
-      $('gps' + c).textContent = st.gp[c] ? 'PULLED' : 'TAP TO PULL';
-    }
-    if (penFor && !st.dp[penFor]) penFor = null; // ended meanwhile (undo, hist)
-    $('pen').hidden = !penFor;
-    if (penFor) $('pent').textContent = teams[penFor];
-    qSel.value = 'Q' + st.q;
-    el.uc.textContent = label(top());
-    for (const b of buttons) b.disabled = !valid(codeOf(b));
+    const shootout = Rules.isShootout(state.period);
+    const overtime = Rules.isOvertime(state.period);
+    $('regulation-board').hidden = shootout;
+    $('shootout-board').hidden = !shootout;
+    $('danger-safe-row').hidden = overtime;
+    $('possession-row').hidden = !overtime;
+    setActive('danger-button', state.safety === 'danger');
+    setActive('safe-button', state.safety === 'safe');
 
-    const lastEv = events[events.length - 1];
-    el.last.textContent = lastEv ? 'LAST: ' + label(lastEv) + ' · ' + NBA.fmtTime(lastEv.t) : 'NO ACTIONS YET';
-    renderConn();
+    for (const team of Rules.TEAMS) {
+      const hasPossession = state.possession === team;
+      setActive('possession-' + team, hasPossession);
+      setText('possession-caption-' + team, hasPossession ? 'POSSESSION' : '');
+      setText('score-' + team, state.score[team]);
+
+      const isShooter = state.shootout.shooter === team;
+      setActive('shooter-' + team, isShooter);
+      setText('shooter-caption-' + team, isShooter ? 'SHOOTING' : '');
+      setText('shootout-goals-' + team, state.shootout.goals[team]);
+
+      const penaltyOn = state.delayedPenalty[team];
+      setActive('delayed-penalty-' + team, penaltyOn);
+      setText('delayed-penalty-label-' + team, 'DELAYED PEN ON ' + teamNames[team]);
+      setText('delayed-penalty-state-' + team, penaltyOn ? 'ACTIVE · TAP TO END' : 'OFF');
+
+      setActive('goalie-' + team, state.goaliePulled[team]);
+      setText('goalie-state-' + team, state.goaliePulled[team] ? 'PULLED' : 'TAP TO PULL');
+    }
+    setActive('shot-start-button', state.shootout.shotInProgress);
+
+    // Potential review (header) and the puck toggle: regulation and OT only.
+    const review = $('review-button');
+    review.hidden = shootout;
+    review.classList.toggle('active', state.potentialReview);
+    review.setAttribute('aria-pressed', String(state.potentialReview));
+
+    const puck = $('puck-button');
+    puck.hidden = shootout;
+    puck.classList.toggle('active', state.puckLive);
+    puck.setAttribute('aria-pressed', String(state.puckLive));
+    setText('puck-label', state.puckLive ? 'PUCK LIVE' : 'PUCK DEAD');
+    setText('puck-hint', state.puckLive ? 'TAP FOR DEAD' : 'TAP FOR LIVE');
+
+    // Pulled goalie: closed = one bar, lit and naming the team(s) while a goalie is pulled; open = a toggle per team + close.
+    if (shootout) goalieBarOpen = false;
+    $('goalie-bar').hidden = shootout;
+    $('goalie-open-button').hidden = goalieBarOpen;
+    $('goalie-team-buttons').hidden = !goalieBarOpen;
+    const pulledTeams = Rules.TEAMS.filter((team) => state.goaliePulled[team]);
+    setActive('goalie-open-button', pulledTeams.length > 0);
+    setText('goalie-pulled-teams', pulledTeams.map((team) => teamNames[team] + ' PULLED').join(' · '));
+
+    if (penaltyPopupTeam && !state.delayedPenalty[penaltyPopupTeam]) penaltyPopupTeam = null; // ended meanwhile (undo, history)
+    $('penalty-popup').hidden = !penaltyPopupTeam;
+    if (penaltyPopupTeam) setText('penalty-team', teamNames[penaltyPopupTeam]);
+
+    periodSelect.value = state.period;
+    setText('undo-target', describe(newestStandingEvent()));
+    for (const button of actionButtons) button.disabled = !Rules.isAllowed(eventForButton(button), game);
+
+    const lastEvent = events[events.length - 1];
+    setText('last-action', lastEvent ? 'LAST: ' + describe(lastEvent) + ' · ' + Pages.formatTime(lastEvent.tappedAt) : 'NO ACTIONS YET');
+    renderConnectionStatus();
   }
 
-  function renderConn() {
-    const n = pending().length;
-    let cls, txt;
-    if (!ready) { cls = 'off'; txt = n ? 'OFFLINE · ' + n + ' QUEUED' : 'OFFLINE'; }
-    else if (n) { cls = 'warn'; txt = 'SENDING ' + n; }
-    else { cls = 'ok'; txt = 'LIVE'; }
-    el.conn.className = 'conn ' + cls;
-    el.conn.textContent = txt;
+  // The sides screen shows before the first event of a game, and again when UNDO takes the sides back.
+  function renderSidesScreen() {
+    const show = game.standing.length === 0;
+    if (show && !sidesScreenShown) { // start from the last confirmed choice, if any
+      const lastConfirmed = events.filter((event) => event.type === EVENT.SIDES_CONFIRMED).pop();
+      sidesChoiceLeft = lastConfirmed ? lastConfirmed.leftTeam : Rules.AWAY;
+    }
+    sidesScreenShown = show;
+    $('sides-screen').hidden = !show;
+    $('sides').classList.toggle('home-on-left', sidesChoiceLeft === Rules.HOME);
   }
 
-  function flash(ev) {
-    const e = ev.e;
-    const cls = (e === 'GH' || e === 'GA' || e === 'SY' || e === 'D0') ? 'ok'
-      : (e === 'DPH1' || e === 'DPA1' || e === 'RV1' || e === 'GPH1' || e === 'GPA1') ? 'warn'
-      : (e === 'D1' || e === 'SN' || e === 'U') ? 'bad' : '';
-    const f = el.flash;
-    f.textContent = label(ev);
-    f.className = 'flash ' + cls;
-    void f.offsetWidth; // restart the animation
-    f.classList.add('go');
+  function renderConnectionStatus() {
+    const waiting = unacknowledgedEvents().length;
+    let className, text;
+    if (!webSocketReady) { className = 'offline'; text = waiting ? 'OFFLINE · ' + waiting + ' QUEUED' : 'OFFLINE'; }
+    else if (waiting) { className = 'sending'; text = 'SENDING ' + waiting; }
+    else { className = 'live'; text = 'LIVE'; }
+    const status = $('connection-status');
+    status.className = 'connection-status ' + className;
+    status.textContent = text;
+  }
+
+  // Full-screen flash of what was just tapped, coloured by kind.
+  const FLASH_GOOD = [EVENT.GOAL, EVENT.SHOOTOUT_GOAL, EVENT.SAFE];
+  const FLASH_WARNING = [EVENT.DELAYED_PENALTY_ON, EVENT.REVIEW_ON, EVENT.GOALIE_PULLED];
+  const FLASH_BAD = [EVENT.DANGER, EVENT.SHOOTOUT_MISS, EVENT.UNDO];
+  function flash(event) {
+    const kind = FLASH_GOOD.includes(event.type) ? 'good'
+      : FLASH_WARNING.includes(event.type) ? 'warning'
+      : FLASH_BAD.includes(event.type) ? 'bad' : '';
+    const element = $('flash');
+    element.textContent = describe(event);
+    element.className = 'flash ' + kind;
+    void element.offsetWidth; // restart the animation
+    element.classList.add('play');
     if (navigator.vibrate) navigator.vibrate(15);
   }
 
-  // ---------- transport: WebSocket + redundant HTTP POST ----------
-  let ws = null, ready = false, retry = 0;
-  let synced = false;        // a hist arrived this page load: local events now include all the server's
-  const sentAt = new Map();  // seq -> ms when last sent on the current socket
-  const postedAt = new Map(); // seq -> ms when last POSTed
-  const GQ = '?g=' + encodeURIComponent(P.g) + '&h=' + encodeURIComponent(P.h) + '&a=' + encodeURIComponent(P.a);
-  let histAt = Date.now();   // last HTTP hist request (the WebSocket gets the first 3 s to deliver one)
-  // Resume: if this phone holds every event 1..acked, the server sends only the lines after it.
-  const since = () => (acked > 0 && store()[acked - 1] && store()[acked - 1].s === acked ? acked : 0);
+  // ---------- delivery: WebSocket + HTTP POST ----------
+  const gameQuery = Pages.gameQuery(params);
+  let webSocket = null;
+  let webSocketReady = false;   // open, and its history has arrived
+  let reconnectTimer = 0;
+  let synced = false;           // a history arrived this page load: our events now include all the server's
+  const sentOnSocketAt = new Map(); // seq -> when last sent on the current socket
+  const postedAt = new Map();       // seq -> when last POSTed
+  let lastHistoryRequestAt = Date.now(); // the WebSocket gets the first 3 s to deliver a history
+
+  // Resume: if this phone holds every event 1..ackedSeq, the server only needs to send what came after.
+  function resumeAfterSeq() {
+    const stored = realEvents();
+    return ackedSeq > 0 && stored[ackedSeq - 1] && stored[ackedSeq - 1].seq === ackedSeq ? ackedSeq : 0;
+  }
 
   function connect() {
-    clearTimeout(retry);
-    if (ws) { ws.onclose = ws.onerror = ws.onmessage = null; try { ws.close(); } catch (_) {} }
-    ws = null; ready = false; sentAt.clear();
-    renderConn();
-    let s;
-    try {
-      s = new WebSocket(NBA.wsUrl('/caller/ws' + GQ + '&since=' + since()));
-    } catch (_) { retry = setTimeout(connect, 1000); return; }
-    ws = s;
-    s.onmessage = (m) => {
-      let d;
-      try { d = JSON.parse(m.data); } catch (_) { return; }
-      if (typeof d === 'number') onAck(d);
-      else if (d && d.k === 'hist') { ready = true; onHist(d); }
-    };
-    s.onerror = () => { try { s.close(); } catch (_) {} };
-    s.onclose = () => {
-      if (ws !== s) return;
-      ws = null; ready = false;
-      renderConn();
-      retry = setTimeout(connect, 1000);
-    };
-  }
-
-  // From the WebSocket, or GET /caller/hist while no socket hist has come (WebSocket blocked): either way the POST channel can start.
-  // d.from > 0: resumed, d.ev holds only the lines after `from` (this phone already has 1..from).
-  function onHist(d) {
-    if (real) { heldHist = d; return; } // tour running: applied when it ends
-    synced = true;
-    const from = d.from || 0;
-    const srv = (d.ev || []).filter((x) => x && x.e);
-    for (const x of srv) x.z = NBA.zObj(x.z);
-    acked = srv.reduce((m, x) => Math.max(m, x.s), from);
-    events = events.filter((x) => x.s <= from).concat(srv, events.filter((x) => x.s > acked)).sort((a, b) => a.s - b.s);
-    R = NBA.reduce(events);
-    save();
-    render();
-    for (const ev of pending()) send(ev);
-  }
-
-  function onAck(s) {
-    if (!(s > acked)) return;
-    acked = s;
-    for (const k of sentAt.keys()) if (k <= acked) sentAt.delete(k);
-    for (const k of postedAt.keys()) if (k <= acked) postedAt.delete(k);
-    try { localStorage.setItem(AKEY, String(acked)); } catch (_) {}
-    renderConn();
-  }
-
-  const frame = (ev) => ev.s + ',' + ev.e + ',' + ev.t + ',' + (ev.x === undefined ? '' : ev.x) + ',' + NBA.zStr(ev.z);
-
-  // Same frame on both channels. Before the first hist the local seqs may clash with the server's, so wait.
-  function send(ev) {
-    if (!synced || ev.s <= acked) return;
-    const msg = frame(ev);
-    if (ready && ws && ws.readyState === 1) {
-      ws.send(msg);
-      sentAt.set(ev.s, Date.now());
+    clearTimeout(reconnectTimer);
+    if (webSocket) {
+      webSocket.onclose = webSocket.onerror = webSocket.onmessage = null;
+      try { webSocket.close(); } catch (_) {}
     }
-    post(ev.s, msg);
+    webSocket = null;
+    webSocketReady = false;
+    sentOnSocketAt.clear();
+    renderConnectionStatus();
+
+    let socket;
+    try {
+      socket = new WebSocket(Pages.webSocketUrl('/caller/ws?' + gameQuery + '&afterSeq=' + resumeAfterSeq()));
+    } catch (_) {
+      reconnectTimer = setTimeout(connect, 1000);
+      return;
+    }
+    webSocket = socket;
+    socket.onmessage = (incoming) => {
+      let message;
+      try { message = JSON.parse(incoming.data); } catch (_) { return; }
+      if (message.type === 'ack') onAcknowledged(message.seq);
+      else if (message.type === 'history') { webSocketReady = true; onHistory(message); }
+    };
+    socket.onerror = () => { try { socket.close(); } catch (_) {} };
+    socket.onclose = () => {
+      if (webSocket !== socket) return;
+      webSocket = null;
+      webSocketReady = false;
+      renderConnectionStatus();
+      reconnectTimer = setTimeout(connect, 1000);
+    };
   }
 
-  // HTTP copy. 204 = ack of s (also for the copy that lost the race); 409 = an earlier seq is still missing.
-  // An ack that moves forward POSTs the next queued event at once, so an HTTP-only backlog drains in order, one round trip each.
-  function post(s, msg) {
-    postedAt.set(s, Date.now());
-    const opt = { method: 'POST', body: msg, keepalive: true, referrerPolicy: 'no-referrer' };
-    if (window.AbortSignal && AbortSignal.timeout) opt.signal = AbortSignal.timeout(5000);
-    fetch('/caller/ev' + GQ, opt).then((r) => {
-      if (!r.ok || s <= acked) return;
-      onAck(s);
-      const next = store().find((x) => x.s === s + 1);
-      if (next) post(next.s, frame(next));
+  // The server's events, from the WebSocket or from GET /caller/history (when the WebSocket is blocked).
+  // Either way the POST channel may start sending after this.
+  // message.resumedAfterSeq: the server sent only the events after it (this phone already has the rest).
+  function onHistory(message) {
+    if (realEventsDuringTour) { historyHeldDuringTour = message; return; }
+    synced = true;
+    const resumedAfter = message.resumedAfterSeq || 0;
+    const serverEvents = message.events || [];
+    ackedSeq = serverEvents.reduce((highest, event) => Math.max(highest, event.seq), resumedAfter);
+    // Keep what we already had up to the resume point, take the server's events, then our own not yet acknowledged.
+    events = events.filter((event) => event.seq <= resumedAfter)
+      .concat(serverEvents, events.filter((event) => event.seq > ackedSeq))
+      .sort((a, b) => a.seq - b.seq);
+    game = Rules.applyEvents(events);
+    saveEvents();
+    render();
+    for (const event of unacknowledgedEvents()) send(event);
+  }
+
+  // The server has every event up to and including `seq`.
+  function onAcknowledged(seq) {
+    if (!(seq > ackedSeq)) return;
+    ackedSeq = seq;
+    for (const sentSeq of sentOnSocketAt.keys()) if (sentSeq <= ackedSeq) sentOnSocketAt.delete(sentSeq);
+    for (const sentSeq of postedAt.keys()) if (sentSeq <= ackedSeq) postedAt.delete(sentSeq);
+    try { localStorage.setItem(ACKED_SEQ_KEY, String(ackedSeq)); } catch (_) {}
+    renderConnectionStatus();
+  }
+
+  // Send on both channels. Before the first history our seqs might clash with the server's, so wait for it.
+  function send(event) {
+    if (!synced || event.seq <= ackedSeq) return;
+    const body = JSON.stringify(event);
+    if (webSocketReady && webSocket && webSocket.readyState === WebSocket.OPEN) {
+      webSocket.send(body);
+      sentOnSocketAt.set(event.seq, Date.now());
+    }
+    post(event.seq, body);
+  }
+
+  // The HTTP copy. 204 = acknowledged (also when the WebSocket copy got there first); 409 = an earlier event is still missing.
+  // An acknowledgement that moves forward POSTs the next queued event at once, so an HTTP-only backlog drains in order.
+  function post(seq, body) {
+    postedAt.set(seq, Date.now());
+    const options = Pages.withTimeout(5000, { method: 'POST', body, keepalive: true, referrerPolicy: 'no-referrer' });
+    fetch('/caller/event?' + gameQuery, options).then((response) => {
+      if (!response.ok || seq <= ackedSeq) return;
+      onAcknowledged(seq);
+      const next = realEvents().find((event) => event.seq === seq + 1);
+      if (next) post(next.seq, JSON.stringify(next));
     }).catch(() => {});
   }
 
+  // Once a second: fetch the history over HTTP if the WebSocket hasn't delivered one, resend over HTTP, and watch for a stuck socket.
   setInterval(() => {
     const now = Date.now();
-    // No hist yet this page load (WebSocket blocked or slow): get it over HTTP so the POST channel can start.
-    if (!synced && now - histAt > 3000) {
-      histAt = now;
-      const opt = { cache: 'no-store', referrerPolicy: 'no-referrer' };
-      if (window.AbortSignal && AbortSignal.timeout) opt.signal = AbortSignal.timeout(5000);
-      fetch('/caller/hist' + GQ + '&since=' + since(), opt)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => { if (d && d.k === 'hist' && !synced) onHist(d); })
+    if (!synced && now - lastHistoryRequestAt > 3000) {
+      lastHistoryRequestAt = now;
+      const options = Pages.withTimeout(5000, { cache: 'no-store', referrerPolicy: 'no-referrer' });
+      fetch('/caller/history?' + gameQuery + '&afterSeq=' + resumeAfterSeq(), options)
+        .then((response) => (response.ok ? response.json() : null))
+        .then((message) => { if (message && message.type === 'history' && !synced) onHistory(message); })
         .catch(() => {});
     }
-    // HTTP resend: the oldest unacked event, if not POSTed in the last 2 s (its ack then pulls the rest).
-    const first = synced && store().find((x) => x.s > acked);
-    if (first && now - (postedAt.get(first.s) || 0) > 2000) post(first.s, frame(first));
-    // Stuck-socket watchdog: oldest unacked event sent > 3 s ago -> drop and reconnect now.
-    if (ready && first && sentAt.has(first.s) && now - sentAt.get(first.s) > 3000) connect();
+    // HTTP resend: the oldest unacknowledged event, if not POSTed in the last 2 s (its acknowledgement then pulls the rest).
+    const oldestWaiting = synced && realEvents().find((event) => event.seq > ackedSeq);
+    if (oldestWaiting && now - (postedAt.get(oldestWaiting.seq) || 0) > 2000) post(oldestWaiting.seq, JSON.stringify(oldestWaiting));
+    // Stuck socket: the oldest unacknowledged event went out on it more than 3 s ago -> reconnect now.
+    const sentAt = oldestWaiting && sentOnSocketAt.get(oldestWaiting.seq);
+    if (webSocketReady && sentAt && now - sentAt > 3000) connect();
   }, 1000);
 
-  const reviveIfClosed = () => { if (!ws || ws.readyState !== 1) connect(); };
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reviveIfClosed(); });
-  window.addEventListener('online', reviveIfClosed);
+  const reconnectIfClosed = () => { if (!webSocket || webSocket.readyState !== WebSocket.OPEN) connect(); };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reconnectIfClosed(); });
+  window.addEventListener('online', reconnectIfClosed);
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/caller/sw.js').catch(() => {});
 
   // ---------- demo-game tour (tour.js) ----------
-  // show(codes) displays the state after those event codes; nothing is saved, sent or tappable until end().
-  if (P.g === NBA.DEMO.g) window.CallerTour = {
-    show(codes) {
-      if (!real) real = events;
-      const t0 = Date.now() - 60000 * (codes.length + 1); // a minute apart
-      events = [];
-      for (const e of codes) {
-        const ev = { s: events.length + 1, e, t: t0 + 60000 * events.length };
-        events.push(ev);
-        ev.z = NBA.snapshot(NBA.reduce(events).st);
-      }
-      R = NBA.reduce(events);
-      render();
-    },
-    end() {
-      if (!real) return;
-      events = real;
-      real = null;
-      R = NBA.reduce(events);
-      render();
-      if (heldHist) { const d = heldHist; heldHist = null; onHist(d); }
-    },
-  };
+  // show(eventList) displays the state after those events (each { type, team?, … }); nothing is saved, sent or tappable until end().
+  if (params.game === Pages.DEMO_GAME.game) {
+    window.CallerTour = {
+      show(eventList) {
+        if (!realEventsDuringTour) realEventsDuringTour = events;
+        const oneMinute = 60000;
+        const start = Date.now() - oneMinute * (eventList.length + 1);
+        events = [];
+        for (const fields of eventList) {
+          const event = Object.assign({ seq: events.length + 1 }, fields, { tappedAt: start + oneMinute * events.length });
+          events.push(event);
+          event.state = Rules.applyEvents(events).state;
+        }
+        game = Rules.applyEvents(events);
+        render();
+      },
+      end() {
+        if (!realEventsDuringTour) return;
+        events = realEventsDuringTour;
+        realEventsDuringTour = null;
+        game = Rules.applyEvents(events);
+        render();
+        if (historyHeldDuringTour) {
+          const held = historyHeldDuringTour;
+          historyHeldDuringTour = null;
+          onHistory(held);
+        }
+      },
+    };
+  }
 
   render();
   connect();

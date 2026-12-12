@@ -1,14 +1,12 @@
-// Live safety feed: every time the central danger state is set, even to the
-// value it already had, the server POSTs it to Ubiq's liveSafety endpoint
-// (NTLM with the UBIQ_API_* credentials: Ubiq refuses Basic auth there with a
-// 403). See ARCHITECTURE.md.
+// Live safety feed: whenever a game's safety state (state.safety) is set, even to the value it already had, the
+// server POSTs it to Ubiq's liveSafety endpoint. NTLM with the UBIQ_API_* credentials: Ubiq refuses Basic auth there
+// with a 403. See ARCHITECTURE.md, "Live safety feed".
 //
-// Keep-alive: while a caller is connected to a game (its WebSocket open and
-// answering pings), the server also POSTs {eventId, sentBy, sentAt} to
-// <LIVE_SAFETY_URL>/keepAliveEvent every KEEPALIVE_INTERVAL.
+// Keep-alive: while a caller is connected to a game (its WebSocket open and answering pings), the server also POSTs
+// {eventId, sentBy, sentAt} to <LIVE_SAFETY_URL>/keepAliveEvent every KEEPALIVE_INTERVAL.
 //
-// Sends are in the background, in order per game, with a few retries, so they
-// never delay the log write or the caller's ack.
+// Sends happen in the background, in order per game, with a few retries, so they never delay the log write or the
+// caller's acknowledgement.
 package main
 
 import (
@@ -31,129 +29,134 @@ import (
 const (
 	defaultLiveSafetyURL = "https://api.ubiqanalytics.com/liveSafety"
 	safetySentBy         = "quant"
-	safetyAttempts       = 3    // per message, then it is dropped (logged)
-	safetyMaxQueue       = 1000 // pending messages per game
+	safetyAttempts       = 3    // tries per message, then it is logged and dropped
+	safetyMaxQueue       = 1000 // messages waiting per game
 
-	keepAlivePath         = "/keepAliveEvent" // appended to LIVE_SAFETY_URL
+	keepAlivePath         = "/keepAliveEvent" // added to LIVE_SAFETY_URL
 	defaultKeepAliveEvery = 5 * time.Second   // KEEPALIVE_INTERVAL
 )
 
-// safety is the feed, nil when off (no Ubiq credentials). Set in main.
-var safety *safetyFeed
+// liveSafety is the feed, nil when it is off (no Ubiq credentials). Set in main.
+var liveSafety *safetyFeed
 
-type safetyMsg struct {
+// safetyMessage and keepAliveMessage are Ubiq's formats: do not change them.
+type safetyMessage struct {
 	EventID int64  `json:"eventId"`
 	Safe    bool   `json:"safe"`
 	SentBy  string `json:"sentBy"`
 	SentAt  string `json:"sentAt"`
 }
 
-type keepAliveMsg struct {
+type keepAliveMessage struct {
 	EventID int64  `json:"eventId"`
 	SentBy  string `json:"sentBy"`
 	SentAt  string `json:"sentAt"`
 }
 
 type safetyFeed struct {
-	url, user, pass string
-	client          *http.Client
-	retryWait       time.Duration // times the attempt number
+	url, user, password string
+	http                *http.Client
+	retryWait           time.Duration // wait before retry n is n times this
 
 	keepAliveURL   string
 	keepAliveEvery time.Duration // 0 = no keep-alive
 
-	mu     sync.Mutex
-	queues map[int64][]bool // per Ubiq event id: pending `safe` values, oldest first. An entry = its sender runs
+	mu sync.Mutex
+	// waiting holds, per Ubiq event id, the `safe` values still to send, oldest first.
+	// A game has an entry exactly while its sender goroutine runs.
+	waiting map[int64][]bool
 }
 
-func newSafetyFeed(url, user, pass string) *safetyFeed {
-	return &safetyFeed{url: url, user: user, pass: pass, client: ntlmClient(5 * time.Second),
-		retryWait: time.Second, queues: map[int64][]bool{},
+func newSafetyFeed(url, user, password string) *safetyFeed {
+	return &safetyFeed{url: url, user: user, password: password, http: ntlmClient(5 * time.Second),
+		retryWait: time.Second, waiting: map[int64][]bool{},
 		keepAliveURL: strings.TrimSuffix(url, "/") + keepAlivePath}
 }
 
-// ntlmClient: an HTTP client that answers a server's NTLM / Negotiate challenge
-// with the credentials set by SetBasicAuth on each request. It sends the
-// request without credentials first and never falls back to sending Basic auth.
+// ntlmClient is an HTTP client that answers a server's NTLM / Negotiate challenge with the credentials set by
+// SetBasicAuth on each request. It sends the request without credentials first and never sends them as Basic auth.
 //
-// HTTP/1.1 only: NTLM authenticates a connection, and IIS does not support it
-// over HTTP/2 (Ubiq answered every handshake over HTTP/2 with 401). So the TLS
-// handshake offers only http/1.1 and HTTP/2 is switched off.
+// HTTP/1.1 only: NTLM authenticates a connection, and IIS does not support it over HTTP/2 (Ubiq answered every
+// handshake over HTTP/2 with 401). So the TLS handshake offers only http/1.1 and HTTP/2 is switched off.
 func ntlmClient(timeout time.Duration) *http.Client {
-	tr := &http.Transport{
+	transport := &http.Transport{
 		Proxy:               http.ProxyFromEnvironment,
 		TLSClientConfig:     &tls.Config{NextProtos: []string{"http/1.1"}},
-		TLSNextProto:        map[string]func(string, *tls.Conn) http.RoundTripper{}, // non-nil: no HTTP/2
+		TLSNextProto:        map[string]func(string, *tls.Conn) http.RoundTripper{}, // non-nil and empty: no HTTP/2
 		TLSHandshakeTimeout: 10 * time.Second,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &http.Client{Timeout: timeout, Transport: ntlmssp.Negotiator{RoundTripper: tr}}
+	return &http.Client{Timeout: timeout, Transport: ntlmssp.Negotiator{RoundTripper: transport}}
 }
 
-// send queues a message without blocking; one goroutine per game sends them in order.
-func (f *safetyFeed) send(id int64, safe bool) {
+// send queues a safety message without blocking; one goroutine per game sends them in order.
+func (f *safetyFeed) send(eventID int64, safe bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	q, running := f.queues[id]
-	if len(q) >= safetyMaxQueue {
-		log.Printf("liveSafety %d: queue full, dropped safe=%t", id, safe)
+	queue, senderRunning := f.waiting[eventID]
+	if len(queue) >= safetyMaxQueue {
+		log.Printf("liveSafety %d: queue full, dropped safe=%t", eventID, safe)
 		return
 	}
-	f.queues[id] = append(q, safe)
-	if !running {
-		go f.run(id)
+	f.waiting[eventID] = append(queue, safe)
+	if !senderRunning {
+		go f.sendQueued(eventID)
 	}
 }
 
-func (f *safetyFeed) run(id int64) {
+// sendQueued delivers a game's waiting messages one by one, and ends when there are none left.
+func (f *safetyFeed) sendQueued(eventID int64) {
 	for {
 		f.mu.Lock()
-		q := f.queues[id]
-		if len(q) == 0 {
-			delete(f.queues, id)
+		queue := f.waiting[eventID]
+		if len(queue) == 0 {
+			delete(f.waiting, eventID)
 			f.mu.Unlock()
 			return
 		}
 		f.mu.Unlock()
-		f.deliver(id, q[0])
+		f.deliver(eventID, queue[0])
 		f.mu.Lock()
-		f.queues[id] = f.queues[id][1:]
+		f.waiting[eventID] = f.waiting[eventID][1:]
 		f.mu.Unlock()
 	}
 }
 
-func (f *safetyFeed) deliver(id int64, safe bool) {
-	for try := 1; ; try++ {
-		retry, err := f.post(id, safe)
+// deliver posts one message, retrying failures that may pass on a second try.
+func (f *safetyFeed) deliver(eventID int64, safe bool) {
+	for attempt := 1; ; attempt++ {
+		worthRetrying, err := f.postSafety(eventID, safe)
 		if err == nil {
 			return
 		}
-		if !retry || try == safetyAttempts {
-			log.Printf("liveSafety %d safe=%t: %v (attempt %d, giving up)", id, safe, err, try)
+		if !worthRetrying || attempt == safetyAttempts {
+			log.Printf("liveSafety %d safe=%t: %v (attempt %d, giving up)", eventID, safe, err, attempt)
 			return
 		}
-		log.Printf("liveSafety %d safe=%t: %v (attempt %d, retrying)", id, safe, err, try)
-		time.Sleep(time.Duration(try) * f.retryWait)
+		log.Printf("liveSafety %d safe=%t: %v (attempt %d, retrying)", eventID, safe, err, attempt)
+		time.Sleep(time.Duration(attempt) * f.retryWait)
 	}
 }
 
-// post sends one message; retry reports whether a failure is worth retrying
-// (network error, 5xx, 429).
-func (f *safetyFeed) post(id int64, safe bool) (retry bool, err error) {
-	return f.postJSON(context.Background(), f.url, safetyMsg{EventID: id, Safe: safe, SentBy: safetySentBy, SentAt: sentAt()})
+func (f *safetyFeed) postSafety(eventID int64, safe bool) (worthRetrying bool, err error) {
+	return f.postJSON(context.Background(), f.url,
+		safetyMessage{EventID: eventID, Safe: safe, SentBy: safetySentBy, SentAt: sentAtNow()})
 }
 
-func sentAt() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
+// sentAtNow is the current UTC time as Ubiq wants it, e.g. 2026-12-10T21:12:38.451Z.
+func sentAtNow() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
 
-func (f *safetyFeed) postJSON(ctx context.Context, url string, v any) (retry bool, err error) {
+// postJSON POSTs v as JSON. worthRetrying reports whether a failure may pass on a second try
+// (a network error, a 5xx or a 429).
+func (f *safetyFeed) postJSON(ctx context.Context, url string, v any) (worthRetrying bool, err error) {
 	body, _ := json.Marshal(v)
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	if err != nil {
 		return false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth(f.user, f.pass) // only carries the credentials: the client turns them into NTLM
-	res, err := f.client.Do(req)
+	req.SetBasicAuth(f.user, f.password) // only carries the credentials: the client turns them into NTLM
+	res, err := f.http.Do(req)
 	if err != nil {
 		return true, err
 	}
@@ -165,33 +168,32 @@ func (f *safetyFeed) postJSON(ctx context.Context, url string, v any) (retry boo
 	return res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests, fmt.Errorf("HTTP %d", res.StatusCode)
 }
 
-// keepAlive POSTs to keepAliveURL now and then every keepAliveEvery until ctx
-// ends (the game's last caller left). It logs the start, the first success,
-// each change between failing and working, and the stop. recovered (may be
-// nil) is called when a send works after one or more failed.
-func (f *safetyFeed) keepAlive(ctx context.Context, id int64, recovered func()) {
-	log.Printf("keepAlive %d: caller connected, sending every %v", id, f.keepAliveEvery)
+// keepAlive POSTs to keepAliveURL now and then every keepAliveEvery until ctx ends (the game's last caller left).
+// It logs the start, the first success, each change between failing and working, and the stop.
+// recovered (may be nil) is called each time a send works after one or more failed.
+func (f *safetyFeed) keepAlive(ctx context.Context, eventID int64, recovered func()) {
+	log.Printf("keepAlive %d: caller connected, sending every %v", eventID, f.keepAliveEvery)
 	var sent, failed int
-	defer func() { log.Printf("keepAlive %d: caller gone, stopped (%d sent, %d failed)", id, sent, failed) }()
-	t := time.NewTicker(f.keepAliveEvery)
-	defer t.Stop()
-	ok := false // the last send worked
+	defer func() { log.Printf("keepAlive %d: caller gone, stopped (%d sent, %d failed)", eventID, sent, failed) }()
+	ticker := time.NewTicker(f.keepAliveEvery)
+	defer ticker.Stop()
+	working := false // whether the last send worked
 	for {
-		_, err := f.postJSON(ctx, f.keepAliveURL, keepAliveMsg{EventID: id, SentBy: safetySentBy, SentAt: sentAt()})
+		_, err := f.postJSON(ctx, f.keepAliveURL, keepAliveMessage{EventID: eventID, SentBy: safetySentBy, SentAt: sentAtNow()})
 		if ctx.Err() != nil {
 			return // stopped mid-send: not counted
 		}
 		sent++
 		switch {
-		case err == nil && !ok:
-			log.Printf("keepAlive %d: ok", id)
-			ok = true
+		case err == nil && !working:
+			log.Printf("keepAlive %d: ok", eventID)
+			working = true
 			if failed > 0 && recovered != nil {
 				recovered()
 			}
-		case err != nil && (ok || failed == 0):
-			log.Printf("keepAlive %d: %v (failing; logged again when it works)", id, err)
-			ok = false
+		case err != nil && (working || failed == 0):
+			log.Printf("keepAlive %d: %v (failing; logged again when it works)", eventID, err)
+			working = false
 		}
 		if err != nil {
 			failed++
@@ -199,108 +201,90 @@ func (f *safetyFeed) keepAlive(ctx context.Context, id int64, recovered func()) 
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-ticker.C:
 		}
 	}
 }
 
-// startKeepAlive starts the game's keep-alive sender (its first caller
-// connected); stopKeepAlive stops it (its last caller left). g.mu must be held.
+// ubiqEventID is the game id as a Ubiq event id; ok is false for games that are not Ubiq events (the demo game "test").
+func (g *game) ubiqEventID() (id int64, ok bool) {
+	id, err := strconv.ParseInt(g.id, 10, 64)
+	return id, err == nil
+}
+
+// startKeepAlive starts the game's keep-alive sender (its first caller connected). g.mu must be held.
 func (g *game) startKeepAlive() {
-	if safety == nil || safety.keepAliveEvery <= 0 || g.ka != nil {
+	if liveSafety == nil || liveSafety.keepAliveEvery <= 0 || g.stopKeepAlive != nil {
 		return
 	}
-	id, err := strconv.ParseInt(g.id, 10, 64)
-	if err != nil {
-		return // not a Ubiq event, e.g. the demo game "test"
+	eventID, ok := g.ubiqEventID()
+	if !ok {
+		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	g.ka = cancel
-	go safety.keepAlive(ctx, id, func() {
+	g.stopKeepAlive = cancel
+	go liveSafety.keepAlive(ctx, eventID, func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if ctx.Err() == nil { // the caller is still connected
-			g.sendSafety()
+			g.sendSafetyToUbiq()
 		}
 	})
 }
 
-func (g *game) stopKeepAlive() {
-	if g.ka != nil {
-		g.ka()
-		g.ka = nil
+// endKeepAlive stops the game's keep-alive sender (its last caller left). g.mu must be held.
+func (g *game) endKeepAlive() {
+	if g.stopKeepAlive != nil {
+		g.stopKeepAlive()
+		g.stopKeepAlive = nil
 	}
 }
 
-// callerPing: how often the server pings a caller's WebSocket (closing it if
-// no pong comes in time), so a caller that has gone (phone locked, network
-// lost) stops the keep-alive within about two keep-alive intervals.
-func callerPing() (every, timeout time.Duration) {
+// callerPingTiming says how often to ping a caller's WebSocket, and how long to wait for the answer before closing it.
+// With a short keep-alive, callers are pinged at that rate, so a caller that has gone (phone locked, network lost)
+// stops the keep-alive within about two keep-alive intervals.
+func callerPingTiming() (every, timeout time.Duration) {
 	every = pingInterval
-	if safety != nil && safety.keepAliveEvery > 0 && safety.keepAliveEvery < every {
-		every = max(safety.keepAliveEvery, time.Second)
+	if liveSafety != nil && liveSafety.keepAliveEvery > 0 && liveSafety.keepAliveEvery < every {
+		every = max(liveSafety.keepAliveEvery, time.Second)
 	}
 	return every, max(every, 5*time.Second)
 }
 
-// dangerOf reads the danger state d ("", "D" or "S") and the period q from an
-// event's z: the positional string "p,d,q,…", or an object in legacy lines.
-func dangerOf(z json.RawMessage) (d string, q int) {
-	var s string
-	if json.Unmarshal(z, &s) == nil {
-		f := strings.SplitN(s, ",", 4)
-		if len(f) < 3 {
-			return "", 0
-		}
-		q, _ = strconv.Atoi(f[2])
-		return f[1], q
-	}
-	var o struct {
-		D string `json:"d"`
-		Q int    `json:"q"`
-	}
-	json.Unmarshal(z, &o)
-	return o.D, o.Q
-}
-
-// setsDanger: the events that set the danger state (as in NBA.reduce): DANGER /
-// SAFE, and in regulation a goal or a delayed penalty going on.
-func setsDanger(e string, q int) bool {
-	switch e {
-	case "D1", "D0":
+// setsSafety reports whether an event type sets the safety state in this period, as Rules.applyEvents does in
+// web/static/rules.js: danger and safe always, and in regulation a goal or a delayed penalty going on.
+func setsSafety(eventType, period string) bool {
+	switch eventType {
+	case "danger", "safe":
 		return true
-	case "GH", "GA", "DPH1", "DPA1":
-		return q <= 3
+	case "goal", "delayed_penalty_on":
+		return isRegulation(period)
 	}
 	return false
 }
 
-// safety records the danger state after a new event and sends it when the
-// event sets it (even unchanged) or changes it (an UNDO). g.mu must be held,
-// which keeps a game's messages in log order.
-func (g *game) safety(e string, z json.RawMessage) {
-	prev := g.d
-	d, q := dangerOf(z)
-	g.d = d
-	if !(setsDanger(e, q) || d != prev) {
-		return
+// recordSafety notes the safety state after a new event, and sends it to Ubiq when the event sets it (even to the
+// same value) or changes it (an undo). g.mu must be held, which keeps a game's messages in log order.
+func (g *game) recordSafety(eventType string, state json.RawMessage) {
+	before := g.safety
+	safety, period := safetyAndPeriod(state)
+	g.safety = safety
+	if setsSafety(eventType, period) || safety != before {
+		g.sendSafetyToUbiq()
 	}
-	g.sendSafety()
 }
 
-// sendSafety queues the game's current danger state, if it has one and the
-// game is a Ubiq event. Besides the events above, it is re-sent when a caller
-// connects (the game's caller count goes 0 -> 1) and when the keep-alive
-// works again after failing: Ubiq heard nothing from us in between and may
-// have moved on, and otherwise nothing would tell it the state until the next
-// event that sets it. g.mu must be held (keeps the messages in log order).
-func (g *game) sendSafety() {
-	if safety == nil || (g.d != "D" && g.d != "S") {
+// sendSafetyToUbiq queues the game's current safety state, if it has one and the game is a Ubiq event.
+// Besides the events above, it is sent again when a caller connects (the game's caller count goes 0 -> 1) and when
+// the keep-alive works again after failing: Ubiq heard nothing from us in between and may have moved on, and
+// otherwise nothing would tell it the state until the next event that sets it. g.mu must be held.
+func (g *game) sendSafetyToUbiq() {
+	if liveSafety == nil || g.safety == "" {
 		return
 	}
-	id, err := strconv.ParseInt(g.id, 10, 64)
-	if err != nil {
-		return // not a Ubiq event, e.g. the demo game "test"
+	eventID, ok := g.ubiqEventID()
+	if !ok {
+		return
 	}
-	safety.send(id, g.d == "S")
+	liveSafety.send(eventID, g.safety == "safe")
 }
