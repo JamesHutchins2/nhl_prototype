@@ -389,44 +389,47 @@ func parseSeenReport(body []byte) (ids []string, ok bool) {
 
 // ---------------------------------------------------------------- routes
 
-// handlePromptPost serves POST /trader/prompt: a trader sends a prompt to the caller, or withdraws one.
+// handleInboundPost serves POST /trader/prompt and POST /pss/prompt: a trader or the price selection service
+// (`from`) sends a prompt to the caller, or withdraws one.
 // 200 with the recorded message (also for a repeat of an id already logged); 400 when the shape is wrong.
-func (s *server) handlePromptPost(w http.ResponseWriter, r *http.Request) {
-	id, home, away, ok := gameParams(w, r)
-	if !ok {
-		return
-	}
-	// Another site's page cannot send this content type without the browser asking first, so a prompt can only
-	// come from our own trader page (or a script holding the trader login).
-	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
-		return
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxInboundBytes))
-	if err != nil {
-		http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
-		return
-	}
-	message, err := parseInbound(body, "trader")
-	if err != nil {
-		http.Error(w, "bad prompt: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	g, err := s.joinGame(id, home, away, nil, false, 0)
-	if err != nil {
-		log.Printf("game %s: load: %v", id, err)
-		http.Error(w, "log unavailable", http.StatusInternalServerError)
-		return
-	}
-	defer s.leaveGame(g, nil, false)
-	recorded, _, err := g.addInbound(message)
-	if err != nil {
-		log.Printf("game %s: write: %v", id, err)
-		http.Error(w, "log write failed", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(recorded)
+func (s *server) handleInboundPost(from string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, home, away, ok := gameParams(w, r)
+		if !ok {
+			return
+		}
+		// Another site's page cannot send this content type without the browser asking first, so a prompt can only
+		// come from our own trader page (or a script holding the trader login).
+		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxInboundBytes))
+		if err != nil {
+			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		message, err := parseInbound(body, from)
+		if err != nil {
+			http.Error(w, "bad prompt: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		g, err := s.joinGame(id, home, away, nil, false, 0)
+		if err != nil {
+			log.Printf("game %s: load: %v", id, err)
+			http.Error(w, "log unavailable", http.StatusInternalServerError)
+			return
+		}
+		defer s.leaveGame(g, nil, false)
+		recorded, _, err := g.addInbound(message)
+		if err != nil {
+			log.Printf("game %s: write: %v", id, err)
+			http.Error(w, "log write failed", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(recorded)
+	})
 }
 
 // handleSeenPost serves POST /caller/seen: the HTTP copy of the caller's inbound_seen report.

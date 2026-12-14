@@ -21,6 +21,12 @@ changes, change AFTER_GOAL / AFTER_PENALTY here to match.
 
 Assumed model change (not yet in the code): the model state never has a goalie pulled; a pull exists only as a
 next-play row.
+
+Penalty records (caller, 14 Dec 2026): each record has an arm (`delayed`: up from `penalty_called` until ARM DOWN,
+or until PUCK DEAD once it has a length, or until its length is set after a PUCK DEAD) and an optional length. The
+caller classes below split "open" by the arm. The chains count the feed's waiting delayed call (penalty_box rule 9:
+the model shows the other team on a 2:00 minor while the call waits), which is what makes a length's row double count
+(docs/state-map.md 6.3), and compare a naive selector with one that knows whether the model already holds the call.
 """
 import csv
 import itertools
@@ -36,7 +42,22 @@ OTHER = {"home": "away", "away": "home"}
 C_PHASE = ["REG", "OT", "SO"]
 C_PUCK = ["live", "dead"]
 # Penalty records the caller holds ON a team that are not known to be over (the caller has no clock, FR2.3).
-C_PEN = ["none", "open", "minor", "double", "major", "nonstrength", "two"]
+#   up                  one record, arm up (delayed call running), length unknown
+#   up_minor/double/major  one record, arm up, length already set ("UP · 2")
+#   open                one record, arm down, length unknown ("? MIN")
+#   minor/double/major  one record, arm down, length set
+#   nonstrength         misconduct, game misconduct (no strength effect)
+#   two                 two strength records, arms down
+#   two_up              two records, arms up, lengths unknown (two players on one delayed call)
+#   short_plus_up       a strength record arm down (being served) and a new one arm up, length unknown
+C_PEN = ["none", "up", "up_minor", "up_double", "up_major", "open", "minor", "double", "major", "nonstrength", "two",
+         "two_up", "short_plus_up"]
+ARM_UP = {"up", "up_minor", "up_double", "up_major", "two_up", "short_plus_up"}
+LENGTH_UNKNOWN = {"up", "open", "two_up", "short_plus_up"}
+STRENGTH = set(C_PEN) - {"none", "nonstrength"}
+KIND = {"up_minor": "minor", "up_double": "double", "up_major": "major", "minor": "minor", "double": "double",
+        "major": "major"}
+RANK = {"minor": 0, "double": 1, "major": 2}
 C_REVIEW = ["none", "goal", "penalty", "notarget"]
 C_SHOT = ["none", "active"]            # penalty shot awarded or in progress
 C_GOALIE = ["none", "home", "away"]    # the team whose goalie the caller has marked pulled
@@ -54,6 +75,7 @@ ROWS_PHASES = ("REG_LIVE", "REG_PULLWIN", "REG_INT")   # next_play.in_regulation
 def caller_prune(phase, puck, pen_home, pen_away, review, shot, goalie):
     """The rule that makes this caller class impossible, or None. `app_only` rules are states the hockey rules
     forbid but the app (as specified) can still be tapped into; they are counted separately."""
+    pens = (pen_home, pen_away)
     if phase == "SO":
         if pen_home != "none" or pen_away != "none":
             return "C1 no time penalties in a shootout (Rule 84.4)"
@@ -69,8 +91,11 @@ def caller_prune(phase, puck, pen_home, pen_away, review, shot, goalie):
         return "C6 a review and a penalty shot do not overlap [inference]"
     if review == "penalty" and pen_home == "none" and pen_away == "none":
         return "C7 a penalty review needs a penalty record to attach to (FR5.1)"
-    if pen_home == "open" and pen_away == "open" and puck == "live":
+    if pen_home in ARM_UP and pen_away in ARM_UP and puck == "live":
         return "C8 app_only: a second infraction by the team in control stops play (Rule 15.1)"
+    if puck == "dead" and any(p in ("up_minor", "up_double", "up_major") for p in pens):
+        return ("C9 app_only: the whistle ends a delayed call (Rule 15.1); PUCK DEAD takes down every arm with a length, "
+                "so one stays up only for a call tapped with the puck already dead")
     return None
 
 
@@ -123,7 +148,7 @@ def classify(c, m):
     # --- penalties
     m_team, m_kind = (None, None) if m_pp == "even" else m_pp.split("_", 1)
     pens = {"home": pen_home, "away": pen_away}
-    strength = {t: p for t, p in pens.items() if p in ("open", "minor", "double", "major", "two")}
+    strength = {t: p for t, p in pens.items() if p in STRENGTH}
     if phase == "SO":
         pass
     elif not strength:
@@ -141,36 +166,58 @@ def classify(c, m):
             out.append(("penalty", "unmappable", "penalties on both teams need two chained rows; 4-on-4 not on the wire"))
         if same and m_team is not None:
             out.append(("penalty", "transient", "coincidental pair arriving one message at a time (median 10 s)"))
-        elif not same and m_team is None and "open" not in strength.values():
+        elif not same and m_team is None and all(p in KIND for p in strength.values()):
             out.append(("penalty", "transient", "unequal pair: model shows even until one message or expiry"))
     else:
-        (on, kind), = strength.items()
+        (on, cls), = strength.items()
         gainer = OTHER[on]
+        kind = KIND.get(cls)
         if not rows:
             out.append(("penalty", "unmappable", "no rows outside regulation"))
-        elif kind == "open":
+        elif cls in ("up", "open"):
             out.append(("penalty", "unmappable", "length unknown: no row for an open penalty"))
-        elif kind == "two" and m_team != gainer:
+        elif cls == "two_up":
+            out.append(("penalty", "unmappable", "two delayed calls on one team, lengths unknown: no row"))
+        elif cls == "short_plus_up":
+            out.append(("penalty", "unmappable", "second penalty on a team already short, length unknown: no row"))
+        elif cls == "two" and m_team != gainer:
             out.append(("penalty", "unmappable", "second penalty needs a row from a state the model has not reached"))
         if m_team is None:
-            note = "penalty not yet on the feed (median 30 s)"
-            if kind != "open":
-                note += ", or it has expired: the caller has no clock to tell"
+            if cls in ARM_UP:
+                note = "delayed call not yet on the feed"
+            else:
+                note = "penalty not yet on the feed (median 30 s)"
+                if cls != "open":
+                    note += ", or it has expired: the caller has no clock to tell"
             out.append(("penalty", "transient", note))
         elif m_team == on:
             out.append(("penalty", "conflict", "model gives the power play to the penalised team (wrong team on one side)"))
-        elif kind == "open":
-            pass  # model's waiting call or penalty already shows the power play: consistent
-        elif kind == "two":
+        elif cls in ("up", "open"):
+            pass  # the model's waiting call or penalty already shows the power play: consistent
+        elif cls in ("two", "two_up", "short_plus_up"):
             if m_kind != "two_man":
-                out.append(("penalty", "transient", "one of two penalties on the feed, or one has expired (no caller clock)"))
+                note = {"two": "one of two penalties on the feed, or one has expired (no caller clock)",
+                        "two_up": "the feed's waiting call prices one minor for two delayed calls",
+                        "short_plus_up": "only the penalty already served is on the feed"}[cls]
+                out.append(("penalty", "transient", note))
         elif m_kind == "two_man":
             out.append(("penalty", "conflict", "model has two penalties on the team, caller one"))
-        elif m_kind != kind:
-            if m_kind == "minor":
-                out.append(("penalty", "transient", "feed placeholder minor not yet retyped (median 21 s), or a double in its second half"))
+        else:
+            if m_kind != kind:
+                if cls in ARM_UP and m_kind == "minor":
+                    out.append(("penalty", "transient", "model prices the waiting delayed call as a 2:00 minor until the real penalty posts (rule 9)"))
+                elif m_kind == "minor":
+                    out.append(("penalty", "transient", "feed placeholder minor not yet retyped (median 21 s), or a double in its second half"))
+                elif RANK[m_kind] > RANK[kind]:
+                    out.append(("penalty", "conflict", "model has a longer penalty than the caller assigned"))
+                else:
+                    out.append(("penalty", "conflict", "model has a shorter penalty than the caller assigned (not a placeholder)"))
+            # The model already shows this penalty (or its waiting call): a row for the length, applied on top, counts
+            # it twice (6.3). A flag only: it does not change the pair's class.
+            if cls in ARM_UP:
+                out.append(("selection", "hazard", "model already shows the delayed call: the length's row on top would double count (6.3)"))
             else:
-                out.append(("penalty", "conflict", "model has a longer penalty than the caller assigned"))
+                out.append(("selection", "hazard", "model already shows the penalty: a row still applied on top double counts (handover, 6.1)"))
 
     # --- caller-only states
     if review != "none":
@@ -178,7 +225,7 @@ def classify(c, m):
     if shot != "none":
         out.append(("penalty_shot", "unmappable", "no penalty-shot state in the model and no row"))
     if goalie != "none":
-        delayed = pens[OTHER[goalie]] == "open" and puck == "live"
+        delayed = pens[OTHER[goalie]] in ARM_UP and puck == "live"
         if delayed:
             out.append(("goalie", "unmappable", "extra attacker on a delayed call: must not select the pull row"))
         elif m_phase == "REG_PULLWIN":
@@ -192,8 +239,52 @@ ORDER = ["conflict", "unmappable", "transient", "consistent"]
 
 
 def overall(verdicts):
-    kinds = {v for _, v, _ in verdicts}
+    """The pair's class. `hazard` flags (selection risks) are counted but do not change it."""
+    kinds = {v for _, v, _ in verdicts if v != "hazard"}
     return next(k for k in ORDER if k in kinds) if kinds else "consistent"
+
+
+# ------------------------------------------------------------------ notifications (nhl_pss docs/conflicts.md)
+# What nhl_pss does about each verdict under the owner's rules of 14 Dec: a SportsRadar update the caller does not
+# have is a conflict at once (a prompt to the caller, the price flagged); a caller event SportsRadar does not have yet
+# is "awaiting SportsRadar"; a length SportsRadar has not typed is waited for; the rest raise nothing (periods,
+# reviews, penalty shots and pulls are not compared; unmappable rows are the selector's business).
+NOTICE = {
+    "feed has a goal the caller does not (phantom goal or missed tap)": "G1",
+    "final score differs from the caller's": "G4",
+    "goal not yet on the feed (median 29 s)": "A1",
+    "model holds the score level until final; no goal row outside regulation": "A1",
+    "caller removed a goal on review; feed keeps it a median 143 s": "A3",
+    "model has a power play the caller has no penalty for": "P1",
+    "model has two penalties on the team, caller one": "P1",
+    "model gives the power play to the penalised team (wrong team on one side)": "P2",
+    "model has a longer penalty than the caller assigned": "P3",
+    "model has a shorter penalty than the caller assigned (not a placeholder)": "P3",
+    "feed placeholder minor not yet retyped (median 21 s), or a double in its second half": "W1",
+    "feed placeholder '2 minutes for Misconduct' priced as a minor until retyped": "W1",
+    "model prices the waiting delayed call as a 2:00 minor until the real penalty posts (rule 9)": "W1",
+}
+NOTICE_PREFIX = {"penalty:transient": "A2"}        # every other penalty transient: the caller's penalty is not on the feed yet
+NOTICE_ORDER = ["G1", "G2", "G3", "G4", "P1", "P2", "P3", "P4", "P5", "P6", "A1", "A2", "A3", "A4", "W1"]
+
+
+def notices(c, m, verdicts):
+    """The notification codes one pair raises (a set; empty = nothing to say)."""
+    out = set()
+    for d, v, n in verdicts:
+        code = NOTICE.get(n) or NOTICE_PREFIX.get(f"{d}:{v}")
+        if code:
+            out.add(code)
+    # P4: the caller has not set a length; the feed's power play is the one that penalty gives. nhl_pss offers the
+    # feed's length once SportsRadar has typed it (a placeholder or a waiting call is no length).
+    pens = {"home": c[2], "away": c[3]}
+    strength = {t: cls for t, cls in pens.items() if cls in STRENGTH}
+    m_team = None if m[1] == "even" else m[1].split("_", 1)[0]
+    if c[0] != "SO" and len(strength) == 1:
+        (on, cls), = strength.items()
+        if cls in ("up", "open") and m_team == OTHER[on]:
+            out.add("P4")
+    return out
 
 
 def run_pairs(full):
@@ -217,6 +308,7 @@ def run_pairs(full):
     c_raw = len(C_PHASE) * len(C_PUCK) * len(C_PEN) ** 2 * len(C_REVIEW) * len(C_SHOT) * len(C_GOALIE)
     m_raw = len(M_PHASE) * len(M_PP) * len(M_SCORE)
     by_class, by_flag, signatures = Counter(), Counter(), {}
+    by_notice, by_headline = Counter(), Counter()
     writer = handle = None
     if full:
         handle = open(os.path.join(HERE, "permutations_full.csv"), "w", newline="")
@@ -228,6 +320,13 @@ def run_pairs(full):
             verdicts = classify(c, m)
             cls = overall(verdicts)
             by_class[cls] += 1
+            codes = notices(c, m, verdicts)
+            for code in codes:
+                by_notice[code] += 1
+            conflicts = sorted(code for code in codes if code[0] in "GP")
+            by_headline["conflict: " + " + ".join(conflicts) if conflicts else
+                        "awaiting SportsRadar" if any(code[0] == "A" for code in codes) else
+                        "waiting for a typed length" if "W1" in codes else "nothing to say"] += 1
             flags = tuple(sorted({f"{d}:{v}:{n}" for d, v, n in verdicts}))
             for flag in flags:
                 by_flag[flag] += 1
@@ -267,7 +366,7 @@ def run_pairs(full):
 
     return {"c_raw": c_raw, "m_raw": m_raw, "callers": len(callers), "models": len(models), "c_pruned": c_pruned,
             "m_pruned": m_pruned, "app_only": app_only, "by_class": by_class, "by_flag": by_flag,
-            "signatures": len(signatures)}
+            "signatures": len(signatures), "by_notice": by_notice, "by_headline": by_headline}
 
 
 # ------------------------------------------------------------------ part 2: chains
@@ -374,8 +473,9 @@ def standing(history):
 
 
 def truth(start, history):
-    """The model state the feed should arrive at: the standing events replayed through the next-play rules.
-    The clock does not move (spec D2). A pull IS in the true state."""
+    """The model state the feed should arrive at: the standing events replayed through the next-play rules, plus
+    a 2:00 minor for each waiting delayed call (rule 9). The clock does not move (spec D2). A pull IS in the true
+    state."""
     home, away, pp, hp, ap = start
     for e in standing(history):
         a, _, t = e.partition("_")
@@ -388,7 +488,25 @@ def truth(start, history):
             hp = True
         elif a == "back":
             hp = False
+    for team in waiting_calls(history):
+        pp = after_penalty(pp, team, "minor")
     return (home, away, pp, hp, ap)
+
+
+def waiting_calls(history):
+    """Teams the feed shows a waiting delayed call against after `history` (penalty_box rule 9): at most one per
+    team (one signal however many players), from a call until the first length or wash-out on that team, or until a
+    goal by the other team ends the wait (6.2 a)."""
+    waiting = set()
+    for e in standing(history):
+        a, _, t = e.partition("_")
+        if a == "call":
+            waiting.add(t)
+        elif a in LEN_KIND or a == "wash":
+            waiting.discard(t)
+        elif a == "goal":
+            waiting.discard(OTHER[t])
+    return sorted(waiting)
 
 
 def absorbed(start, history):
@@ -411,8 +529,23 @@ def row(state, event, pull_window):
     return None      # call (length unknown), wash, overturn, back: no row
 
 
+def aware_row(seen_history, seen, event, pull_window):
+    """A selector that knows whether the model already holds the waiting call of the record a length resolves (a
+    perfect handover test): then a 2:00 length needs no row (the base price has it) and a longer one needs a
+    "replace" row the model does not publish. Otherwise as `row`."""
+    a, _, t = event.partition("_")
+    if (a in LEN_KIND or a == "wash") and t in waiting_calls(seen_history):
+        return seen if a == "len2" else None
+    return row(seen, event, pull_window)
+
+
+def verdict(got, want):
+    return "no_row" if got is None else "row_correct" if got == want else "row_wrong"
+
+
 def run_chains():
     results = Counter()
+    aware = Counter()
     worst = []
     max_len = {"even 0-0": 5}
     for name, (start, pull_window) in STARTS.items():
@@ -429,29 +562,27 @@ def run_chains():
             for chain in frontier:
                 last, want = chain[-1], truth(start, chain)
                 for lag in range(0, min(3, length - 1) + 1):
-                    seen = absorbed(start, chain[:length - 1 - lag])
+                    seen_history = chain[:length - 1 - lag]
+                    seen = absorbed(start, seen_history)
                     got = row(seen, last, pull_window)
-                    if got is None:
-                        verdict = "no_row"
-                    elif got == want:
-                        verdict = "row_correct"
-                    else:
-                        verdict = "row_wrong"
-                    results[(length, lag, verdict)] += 1
-                    if verdict != "row_correct":
-                        worst.append((name, length, lag, verdict, " > ".join(chain), seen, got, want))
+                    naive = verdict(got, want)
+                    knows = verdict(aware_row(seen_history, seen, last, pull_window), want)
+                    results[(length, lag, naive)] += 1
+                    aware[(length, lag, knows)] += 1
+                    if naive != "row_correct" or knows != "row_correct":
+                        worst.append((name, length, lag, naive, knows, " > ".join(chain), seen, got, want))
     with open(os.path.join(HERE, "chains.csv"), "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["start", "length", "model_lag_events", "verdict", "chain", "model_state_seen",
+        w.writerow(["start", "length", "model_lag_events", "verdict", "verdict_call_aware", "chain", "model_state_seen",
                     "row_next_state", "true_state"])
         w.writerows(worst)
-    return results, len(worst)
+    return results, aware, len(worst)
 
 
 def main():
     full = "--full" in sys.argv
     p = run_pairs(full)
-    chains, bad_rows = run_chains()
+    chains, aware, bad_rows = run_chains()
     lines = ["# State permutations and chains: generated counts", "",
              "Generated by `enumerate_states.py`. Do not edit; run the script again.", "",
              "## Pairs of coarse state classes", "",
@@ -466,7 +597,8 @@ def main():
         lines.append(f"| {why} | {n:,} |")
     total = sum(p["by_class"].values())
     lines += ["", "### Classification of surviving pairs", "",
-              "A pair takes the most serious verdict of its dimensions: conflict, then unmappable, then transient.", "",
+              "A pair takes the most serious verdict of its dimensions: conflict, then unmappable, then transient. "
+              "`hazard` flags (a row that would double count) are listed with the verdicts but do not set the class.", "",
               "| Class | Pairs | Share |", "|---|---|---|"]
     for cls in ORDER:
         lines.append(f"| {cls} | {p['by_class'][cls]:,} | {100 * p['by_class'][cls] / total:.1f}% |")
@@ -475,6 +607,19 @@ def main():
     for flag, n in sorted(p["by_flag"].items(), key=lambda kv: -kv[1]):
         d, v, note = flag.split(":", 2)
         lines.append(f"| {d} | {v} | {note} | {n:,} |")
+    lines += ["", "### Notifications nhl_pss would raise (owner's rules, 14 Dec; nhl_pss `docs/conflicts.md`)", "",
+              "Each pair's verdicts mapped to the notification codes of `docs/conflicts.md`: G and P are conflicts (a "
+              "prompt to the caller and a flag on the price), A is a caller event awaiting SportsRadar, W1 a length "
+              "SportsRadar has not typed yet. G2, G3, P5 and P6 come from SportsRadar *changing* something (a goal "
+              "moved or removed, a penalty removed, a delayed call), which a pair of states cannot show, and A4 from a "
+              "caller removal; they are not counted here.", "",
+              "| Code | Pairs |", "|---|---|"]
+    for code in NOTICE_ORDER:
+        if p["by_notice"][code]:
+            lines.append(f"| {code} | {p['by_notice'][code]:,} |")
+    lines += ["", "| What the pair raises | Pairs | Share |", "|---|---|---|"]
+    for head, n in sorted(p["by_headline"].items(), key=lambda kv: -kv[1]):
+        lines.append(f"| {head} | {n:,} | {100 * n / total:.1f}% |")
     lines += ["", "## Chains of caller events", "",
               "Each chain is replayed from four start states. The last event selects a next-play row from the model "
               "state as it stands `lag` caller events behind. `row_correct`: the row's next state is the true state. "
@@ -491,7 +636,17 @@ def main():
     lines += ["", "| All lengths, by lag | row_correct | row_wrong | no_row |", "|---|---|---|---|"]
     for lag in range(0, 4):
         lines.append(f"| lag {lag} | {tot[(lag, 'row_correct')]:,} | {tot[(lag, 'row_wrong')]:,} | {tot[(lag, 'no_row')]:,} |")
-    lines += ["", f"Rows in `chains.csv` (every chain x lag that is not `row_correct`): {bad_rows:,}.", ""]
+    aware_tot = Counter()
+    for (_, lag, v), n in aware.items():
+        aware_tot[(lag, v)] += n
+    lines += ["", "The same chains with a selector that knows whether the model already holds the waiting delayed call "
+              "of the record a length resolves (a perfect handover test): a 2:00 length then needs no row, a longer one "
+              "a \"replace\" row the model does not publish.", "",
+              "| All lengths, by lag | row_correct | row_wrong | no_row |", "|---|---|---|---|"]
+    for lag in range(0, 4):
+        lines.append(f"| lag {lag} | {aware_tot[(lag, 'row_correct')]:,} | {aware_tot[(lag, 'row_wrong')]:,} "
+                     f"| {aware_tot[(lag, 'no_row')]:,} |")
+    lines += ["", f"Rows in `chains.csv` (every chain x lag not `row_correct` under either selector): {bad_rows:,}.", ""]
     with open(os.path.join(HERE, "permutations_summary.md"), "w") as f:
         f.write("\n".join(lines))
     print("\n".join(lines))

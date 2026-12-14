@@ -69,6 +69,7 @@ All of this section is [design] unless marked. Current behaviour is from `web/st
 | `minutes` | null while open; 2, 4, 5; 10 for a misconduct |
 | `affectsStrength` | true; false for misconduct, game misconduct, match logged as non-strength, offsetting fighting majors (FR3.2) |
 | `source` | called, failed challenge (FR3.3), correction |
+| `delayed` (built 14 Dec) | The arm: true from the call until ARM DOWN, or PUCK DEAD once it has a length, or its length set after a PUCK DEAD |
 
 Transitions:
 
@@ -304,9 +305,15 @@ X is the team with the advantage, Y the other.
 
 ## 5. Permutations
 
-[script] `python3 scripts/state_map/enumerate_states.py` (Python 3, standard library). Output is in
-`scripts/state_map/`: `permutations_summary.md`, `permutation_signatures.csv`, `dimension_pairs.csv`,
-`chains.csv`, and `permutations_full.csv.gz` (every surviving pair; written with `--full`, then gzipped).
+[script] `python3 scripts/state_map/enumerate_states.py --full` (Python 3, standard library, about 6 s). Output is
+in `scripts/state_map/`: `permutations_summary.md`, `permutation_signatures.csv`, `dimension_pairs.csv`,
+`chains.csv`, and `permutations_full.csv.gz` (every surviving pair; written with `--full`, then gzipped). The CSVs
+are gitignored: run the script to get them.
+
+**Updated 14 Dec 2026** for penalty records with an arm (`delayed`), as built in the caller that day (commit
+a599433): a record's arm is up from `penalty_called` until ARM DOWN, or until PUCK DEAD once it has a length, or
+until its length is set after a PUCK DEAD; the length is optional and can come before or after. The 12 Dec run
+had one "open" class and ignored the feed's waiting delayed call; both changes move the numbers (compared below).
 
 ### 5.1 Classes enumerated
 
@@ -314,7 +321,7 @@ X is the team with the advantage, Y the other.
 |---|---|---|
 | Caller | Period | REG, OT, SO |
 | Caller | Puck | live, dead |
-| Caller | Penalty records on home; on away | none, open, minor, double, major, non-strength, two (two strength-affecting records) |
+| Caller | Penalty records on home; on away | none; **up** (arm up, length unknown); **up 2 / up 4 / up 5** (arm up, length set); open (arm down, length unknown); 2, 4, 5 (arm down); non-strength; two (two strength records, arms down); **two up** (two arms up, lengths unknown); **short + up** (one being served, a new arm up) |
 | Caller | Review | none, goal, penalty, no target |
 | Caller | Penalty shot | none, active |
 | Caller | Goalie pulled | none, home, away |
@@ -327,86 +334,112 @@ independent, so each would only multiply every count by a constant. They are han
 
 ### 5.2 Counts
 
-| | Raw product | Pruned | Left |
-|---|---|---|---|
-| Caller classes | 7,056 | 5,302 | 1,754 |
-| Model classes | 270 | 80 | 190 |
-| Pairs | 1,905,120 | 1,571,860 | 333,260 |
+| | Raw product | Pruned | Left | 12 Dec |
+|---|---|---|---|---|
+| Caller classes | 24,336 | 20,542 | 3,794 | 1,754 |
+| Model classes | 270 | 80 | 190 | 190 |
+| Pairs | 6,570,720 | 5,849,860 | 720,860 | 333,260 |
 
 | Pruning rule | Classes removed |
 |---|---|
-| No time penalties in a shootout [rule 84.4] | 2,304 |
-| Reviews happen at a stoppage [rule 37, 38] | 1,764 |
-| A review and a penalty shot do not overlap [inference] | 882 |
-| A penalty shot is taken with the clock stopped [rule 24.2] | 294 |
+| No time penalties in a shootout [rule 84.4] | 8,064 |
+| Reviews happen at a stoppage [rule 37, 38] | 6,084 |
+| A review and a penalty shot do not overlap [inference] | 3,042 |
+| **An arm with a length up at a stoppage** [rule 15.1]: PUCK DEAD takes it down. **App can still reach these**: a penalty tapped with the puck already showing dead | 2,070 |
+| A penalty shot is taken with the clock stopped [rule 24.2] | 1,014 |
+| **Arms up on both teams with the puck live** [rule 15.1]: the second infraction, by the team in control, stops play. **App can still reach these** (was "open on both teams": 6) | 216 |
 | The shootout board has no puck, pull or penalty-shot state [design] | 44 |
-| Open penalties on both teams with the puck live [rule 15.1]. **The app can still be tapped into these 6 classes** | 6 |
 | A penalty review needs a penalty record [FR5.1] | 6 |
 | A shootout review can only concern an attempt | 2 |
 | Model: no power play in a shootout or at final [code] | 80 |
 
-### 5.3 Classification of the 333,260 surviving pairs
+The app can be tapped into 2,286 caller classes the rules forbid (6 on 12 Dec). Nearly all are the second
+pruning rule: the arm only comes down by itself on PUCK DEAD, so a caller who taps a penalty while the puck shows
+dead and never taps the puck keeps an arm with a length up through the stoppage until ARM DOWN.
 
-A pair takes its most serious verdict: conflict, then unmappable, then transient.
+### 5.3 Classification of the 720,860 surviving pairs
 
-| Class | Meaning | Pairs | Share |
-|---|---|---|---|
-| Conflict | The two disagree in a way lag does not explain | 203,366 | 61.0% |
-| Unmappable | A caller state with no row or no model counterpart | 126,508 | 38.0% |
-| Transient | Explained by feed lag; expected to resolve | 3,277 | 1.0% |
-| Consistent | Agree on every dimension | 109 | 0.03% |
+A pair takes its most serious verdict: conflict, then unmappable, then transient. A new flag, **hazard**, marks a
+pair where a row for one of the caller's penalties, applied on top of the model state, would count it twice
+(6.1, 6.3); it does not change the class.
 
-There are 1,772 distinct combinations of verdicts. The shares are of the state space, not of game time: most
-game time is spent in the few consistent and transient classes. What the counts show is how few classes are
-fully mappable: 109 pairs, from 49 caller classes. In all of them the caller is in regulation or overtime with no
-review, penalty shot or pull, penalties with a known length on at most one team, and the model already showing
-the matching score, period and power play. Any open penalty, review, penalty shot or pull takes a pair out.
+| Class | Meaning | Pairs | Share | 12 Dec |
+|---|---|---|---|---|
+| Conflict | The two disagree in a way lag does not explain | 401,204 | 55.7% | 61.0% |
+| Unmappable | A caller state with no row or no model counterpart | 315,502 | 43.8% | 38.0% |
+| Transient | Explained by feed lag; expected to resolve | 4,021 | 0.6% | 1.0% |
+| Consistent | Agree on every dimension | 133 | 0.02% | 0.03% |
+
+There are 3,081 distinct combinations of verdicts. The shares are of the state space, not of game time. Fully
+mappable pairs are still rare: 133, from 61 caller classes. No class with an arm up and the length unknown (up,
+two up, short + up) is ever consistent: there is no row for a length the caller does not know. **84 of the 133
+consistent pairs and 1,596 of the 4,021 transient pairs carry the hazard flag**: the states agree, so a row still
+selected for the caller's penalty would price it a second time. Agreement alone is not a safe time to keep a row.
 
 ### 5.4 Notable verdicts (pairs carrying each; a pair can carry several)
 
 | Verdict | Pairs |
 |---|---|
-| Review open: no model state, no row | 166,630 |
-| Goalie pulled outside the last 6:00 of P3: no row, never in model state | 165,880 |
-| Penalties on both teams: needs two chained rows; 4-on-4 not on the wire | 120,690 |
-| Feed has a goal the caller does not | 110,884 |
-| Goal not yet on the feed | 94,716 |
-| A penalty with no rows outside regulation | 88,770 |
-| Model gives the power play to the penalised team | 57,600 |
-| Penalty shot: no model state, no row | 55,860 |
-| Caller's OT goal against a model score held level | 35,080 |
-| Open penalty: no row for an unknown length | 19,440 |
+| Goalie pulled outside the last 6:00 of P3: no row, never in model state | 342,200 |
+| Review open: no model state, no row | 341,050 |
+| Penalties on both teams: needs two chained rows; 4-on-4 not on the wire | 328,050 |
+| Feed has a goal the caller does not | 242,668 |
+| Goal not yet on the feed | 204,876 |
+| A penalty with no rows outside regulation | 200,970 |
+| Penalty shot: no model state, no row | 114,000 |
+| Model gives the power play to the penalised team | 97,920 |
+| Caller's OT goal against a model score held level | 75,880 |
+| Open penalty (arm up or down): no row for an unknown length | 38,880 |
+| Extra attacker on a delayed call: must not select the pull row (now keyed on any arm up) | 31,920 |
+| **Hazard: model already shows the penalty; a row still applied double counts** | 25,920 |
+| **Two delayed calls on one team, lengths unknown: no row** | 19,440 |
+| **Second penalty on a team already short, length unknown: no row** | 19,440 |
 | Model has a power play the caller has no penalty for | 19,200 |
 | Penalty not on the feed yet, **or expired: the caller has no clock to tell** | 17,280 |
+| **Delayed call not yet on the feed** | 15,120 |
 | Second penalty needs a row from a state the model has not reached | 10,800 |
-| Caller has no FINAL state | 8,770 |
-| Extra attacker on a delayed call: must not select the pull row | 4,560 |
+| **The feed's waiting call prices one minor for two delayed calls** | 8,640 |
+| **Hazard: model already shows the delayed call; the length's row on top double counts (6.3)** | 4,320 |
+| Model has a shorter penalty than the caller assigned (split out of "longer" on 14 Dec) | 3,360 |
 | Feed placeholder misconduct priced as a minor against a caller non-strength penalty | 2,880 |
+| **Model prices the waiting delayed call as a 2:00 minor until the real penalty posts (rule 9)** | 960 |
 
 ### 5.5 Chains: counts [script]
 
-Every valid chain of 2 to 5 caller events (goal, penalty opened, length 2/4/5, no penalty, goal overturned, pull,
+Every valid chain of 2 to 5 caller events (goal, penalty called, length 2/4/5, no penalty, goal overturned, pull,
 goalie back) is replayed from four start states: even; home power play, minor 1:20; home power play, double
 3:20; P3 with 5:00 left and home down one. Length 5 is run from the even start only. The last event selects a
 row from the model state as it stands `lag` caller events behind, and the row's next state is compared with the
 true state.
 
-| Model lag (caller events behind) | Row correct | Row exists but wrong | No row |
-|---|---|---|---|
-| 0 | 8,714 | 310 | 6,521 |
-| 1 | 4,369 | 4,671 | 6,505 |
-| 2 | 2,617 | 6,381 | 6,434 |
-| 3 | 1,695 | 6,901 | 6,075 |
+**New on 14 Dec: the feed's waiting delayed call** (rule 9). Both the model state and the true state show a 2:00
+minor against a team from its penalty call until its first length or wash-out, or until a goal by the other team
+ends the wait; one per team however many calls. ARM DOWN and PUCK DEAD are not chain events: they move neither
+the model nor any row; they matter only as evidence for a selector (below).
 
-- **Lag 0.** All 310 wrong rows have a pull earlier in the chain: the model state is never pulled, so the row
-  after a pull is built from a non-pulled state. With no pull, every row is right at lag 0.
-- **Lag 1.** A row exists for 9,040 chains and is wrong for 4,671 of them (52%). The model is one caller event
-  behind whenever two things happen within about 30 seconds.
-- **No row.** About 42% of chains end in an event with no row: a penalty opened (16,530 chain-lag cases), "no
-  penalty" (6,156), a goal overturned (2,366), goalie back (334), a pull that is not offered (149).
-- **The unseen events that make a row wrong** are goals (the row prices the old score) and lengths (the row
-  prices the old strength). A chain where the only unseen events are "penalty opened" or "no penalty" stays
-  right, because those do not move the model state.
+| Model lag (caller events behind) | Row correct | Row exists but wrong | No row | 12 Dec: correct / wrong |
+|---|---|---|---|---|
+| 0 | 4,520 | 4,504 | 6,521 | 8,714 / 310 |
+| 1 | 2,775 | 6,265 | 6,505 | 4,369 / 4,671 |
+| 2 | 1,705 | 7,293 | 6,434 | 2,617 / 6,381 |
+| 3 | 1,141 | 7,455 | 6,075 | 1,695 / 6,901 |
+
+- **Lag 0 is no longer clean.** Of the 4,504 wrong rows, 3,336 are a length selected on top of the model's own
+  waiting call for that penalty: the double count of 6.3, now counted (2:00 gives 5-on-3; 4:00 and 5:00 stack
+  likewise). 758 are goals against a waiting call (a waiting call on both teams reads even and hides which wait
+  the goal ends; a waiting call against the team on the power play hides that power play until the goal ends
+  the wait). 328 have a pull earlier (as on 12 Dec). 82 are lengths with two calls pending on one team.
+- **A selector that knows** whether the model already holds the waiting call of the penalty a length resolves
+  (a perfect handover test) sends the base price for a 2:00 length and has no row for 4:00 or 5:00 (it needs a
+  "replace" row the model does not publish). Then at lag 0: 5,600 correct, 1,108 wrong, 8,837 no row. Every wrong
+  length row becomes right (2:00) or honestly missing (4:00, 5:00); it never makes a right row wrong. The gain
+  fades with lag (lag 1: 2,905 correct, 4,235 wrong), because what then goes wrong is the score and strength
+  the model has not seen yet.
+- **No row.** About 42% of chains end in an event with no row: a penalty called (16,530 chain-lag cases),
+  "no penalty" (6,156), a goal overturned (2,366), goalie back (334), a pull that is not offered (149).
+- **Limits.** The chains have no puck, so they include some sequences the pairs prune: arms up on both teams in
+  play, and a goal by the team with its own delayed call pending (an own goal is the only legal way). About 360
+  of the 758 goal cases are of that kind.
 
 ---
 
@@ -451,6 +484,10 @@ the feed's "double minor". In (d) the caller's first record never ends. In every
 remember FR1.4: nothing closes on its own.
 
 ### 6.3 The delayed call is already in the model (double count)
+
+Counted since 14 Dec: 3,336 of the 4,504 wrong rows at lag 0 in 5.5, and the `hazard` flag in 5.3. The caller
+now knows whether a penalty's arm is up, which says the feed may be showing its waiting call; it does not say
+whether the feed has the call yet (the handover test is still needed).
 
 1. Arm up against A. Caller opens a penalty on A. No row.
 2. 10 s later the feed posts `penalty_delayed` against A. Model: H minor 2:00 (rule 9).

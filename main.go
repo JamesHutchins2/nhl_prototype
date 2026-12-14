@@ -31,6 +31,7 @@ func nowMillis() int64 { return time.Now().UnixMilli() }
 type server struct {
 	dataDir        string
 	caller, trader account
+	pss            *account   // the price selection service (nhl_pss): reads the logs, posts prompts; nil = off
 	ubiq           ubiqClient // schedule source; an empty user means not configured
 
 	mu    sync.Mutex // guards games. Lock order: server.mu, then game.mu
@@ -71,9 +72,17 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /trader/", traderOnly(staticFiles("trader")))
 	mux.Handle("GET /trader/schedule", traderOnly(http.HandlerFunc(s.handleSchedule)))
 	mux.Handle("GET /trader/ws", traderOnly(s.handleWebSocket(false)))
-	mux.Handle("POST /trader/prompt", traderOnly(http.HandlerFunc(s.handlePromptPost)))
+	mux.Handle("POST /trader/prompt", traderOnly(s.handleInboundPost("trader")))
 	mux.Handle("GET /trader/logs/{$}", traderOnly(http.HandlerFunc(s.handleLogList)))
 	mux.Handle("GET /trader/logs/{file}", traderOnly(http.HandlerFunc(s.handleLogFile)))
+	// The price selection service's temporary bridge (until the RabbitMQ exchange of caller-spec 9 is built): it
+	// tails each game's log and posts its prompts, which are recorded as from "pss". Only with PSS_PASS set.
+	if s.pss != nil {
+		pssOnly := s.pss.requireLogin
+		mux.Handle("GET /pss/logs/{$}", pssOnly(http.HandlerFunc(s.handleLogList)))
+		mux.Handle("GET /pss/logs/{file}", pssOnly(http.HandlerFunc(s.handleLogFile)))
+		mux.Handle("POST /pss/prompt", pssOnly(s.handleInboundPost("pss")))
+	}
 	return mux
 }
 
@@ -98,6 +107,10 @@ func main() {
 	s := newServer(dataDir,
 		newAccount("caller", envOr("CALLER_USER", "caller"), os.Getenv("CALLER_PASS")),
 		newAccount("trader", envOr("TRADER_USER", "trader"), os.Getenv("TRADER_PASS")))
+	if password := os.Getenv("PSS_PASS"); password != "" {
+		pss := newAccount("pss", envOr("PSS_USER", "pss"), password)
+		s.pss = &pss
+	}
 	configureUbiq(s)
 
 	httpServer := &http.Server{Addr: ":" + port, Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}

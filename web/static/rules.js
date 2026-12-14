@@ -402,6 +402,10 @@ const Rules = (() => {
     }
   }
 
+  // The state's goal record for a replay-book goal (same seq): a correction changes both, so that the state the log
+  // carries (state.goals, read by the price selection service) says what the score says.
+  const stateGoal = (state, goal) => state.goals.find((each) => each.seq === goal.seq && !each.overturned);
+
   // accept_theirs: take the sender's value, where the rules can express it. Returns whether the state changed.
   // Level-1 danger: a correction that adds or moves a goal or a penalty (missing_goal, goal_team, a score that goes up,
   // missing_penalty, penalty_team) sets danger in regulation, exactly like the GOAL or PENALTY tap it stands for.
@@ -426,6 +430,8 @@ const Rules = (() => {
         if (!goal || !TEAMS.includes(theirs) || goal.team === theirs) return false;
         state.score[goal.team] = Math.max(0, state.score[goal.team] - 1);
         state.score[theirs] += 1;
+        const recorded = stateGoal(state, goal);
+        if (recorded) recorded.team = theirs;
         goal.team = theirs;
         danger();
         return true;
@@ -434,6 +440,8 @@ const Rules = (() => {
         const goal = promptGoal(book, prompt.about);
         if (!goal) return false;
         state.score[goal.team] = Math.max(0, state.score[goal.team] - 1);
+        const recorded = stateGoal(state, goal);
+        if (recorded) recorded.overturned = true;                    // off the score; kept in the list, marked
         goal.removed = true;
         return true;
       }
@@ -442,6 +450,8 @@ const Rules = (() => {
         if (!TEAMS.includes(team)) return false;
         state.score[team] += 1;
         book.goals.push({ seq: event.seq, team, removed: false });
+        // As a GOAL tap would record it; its id, like a correction's penalty, names the answer that added it.
+        state.goals.push({ id: 'gc' + event.seq, team, seq: event.seq, period: state.period, overturned: false, penaltyShot: false });
         danger();
         return true;
       }
