@@ -15,88 +15,194 @@
 <title>Caller</title>
 </head>
 <body class="caller">
-<header class="hd">
+<!--
+  Buttons that send an event have data-action (and data-team when the event is about one team).
+  caller.js turns the action into an event, using the current state for the toggles.
+  Team names / logos go into every element with data-team-name; team colours onto every element with data-team-colour.
+-->
+<header class="header" id="header">
   <a class="back" href="/caller/">&lsaquo; Games</a>
-  <div class="title" id="title"></div>
-  <button class="rv" data-e="RV" id="rv" aria-pressed="false" aria-label="Potential review">REVIEW</button>
-  <select class="qsel" id="q" aria-label="Period">
-    <option value="Q1">P1</option><option value="Q2">P2</option><option value="Q3">P3</option>
-    <option value="Q4">OT</option><option value="Q5">SHO</option>
+  <div class="game-title" id="game-title"></div>
+  <button class="review-button" id="review-button" data-action="review" aria-pressed="false" aria-label="Potential review">REVIEW</button>
+  <button class="menu-button" id="menu-button" aria-label="Menu: coach's challenge, penalty shot">&#9776;</button>
+  <select class="period-select" id="period-select" aria-label="Period">
+    <option value="P1">P1</option><option value="P2">P2</option><option value="P3">P3</option>
+    <option value="OT">OT</option><option value="SHOOTOUT">SHO</option>
   </select>
-  <div class="conn off" id="conn">OFFLINE</div>
+  <div class="connection-status offline" id="connection-status">OFFLINE</div>
 </header>
-<div class="last" id="last"></div>
-<!-- Regulation and OT. Team buttons are in away/home order; .flip puts home on the left (sides swap every period). -->
-<div class="board" id="reg">
-  <div class="pair top" id="dz">
-    <button class="dz red" data-e="D1" id="dD"><span class="lbl">DANGER</span></button>
-    <button class="dz green" data-e="D0" id="dS"><span class="lbl">SAFE</span></button>
+<div class="last-action" id="last-action"></div>
+<!-- Open prompts (questions from a trader or the model): caller.js fills this. It sits in the last-action row, above
+     the buttons, and never covers them. -->
+<div class="prompt-stack" id="prompt-stack" hidden></div>
+
+<!-- Regulation and OT. Team buttons are in away / home order; .home-on-left swaps them (teams change ends every period). -->
+<div class="board" id="regulation-board">
+  <div class="pair top-row" id="danger-safe-row">
+    <button class="danger-button" id="danger-button" data-action="danger"><span class="label">DANGER</span></button>
+    <button class="safe-button" id="safe-button" data-action="safe"><span class="label">SAFE</span></button>
   </div>
-  <div class="pair top" id="poss" hidden>
-    <button class="team" data-e="A" data-c="A" id="tA"><span class="tri" data-t="A"></span><span class="cap" id="cA"></span></button>
-    <button class="team h" data-e="H" data-c="H" id="tH"><span class="tri" data-t="H"></span><span class="cap" id="cH"></span></button>
+  <div class="pair top-row" id="possession-row" hidden>
+    <button class="team-card" id="possession-away" data-action="possession" data-team="away" data-team-colour="away">
+      <span class="team-name" data-team-name="away"></span><span class="caption" id="possession-caption-away"></span>
+    </button>
+    <button class="team-card" id="possession-home" data-action="possession" data-team="home" data-team-colour="home">
+      <span class="team-name" data-team-name="home"></span><span class="caption" id="possession-caption-home"></span>
+    </button>
   </div>
-  <div class="pair" id="dp">
-    <button class="dp" data-e="DPA" id="dpA"><span class="tri" data-t="A"></span><small id="dplA">DELAYED PEN</small><small class="st" id="dpsA">OFF</small></button>
-    <button class="dp h" data-e="DPH" id="dpH"><span class="tri" data-t="H"></span><small id="dplH">DELAYED PEN</small><small class="st" id="dpsH">OFF</small></button>
+  <!-- Delayed penalties: PENALTY adds one every tap (any number per team) when an arm goes up. Each shows as a chip
+       until its arm is down and its length is known; a chip opens its sheet (ARM DOWN, length). caller.js fills them. -->
+  <div class="pair" id="penalty-row">
+    <div class="penalty-team" data-team="away">
+      <button class="penalty-button" id="penalty-away" data-action="penalty" data-team="away">
+        <span class="team-name" data-team-name="away"></span>
+        <small>PENALTY</small><small class="state-line" id="penalty-state-away">TAP TO ADD</small>
+      </button>
+      <div class="penalty-chips" id="penalty-chips-away"></div>
+    </div>
+    <div class="penalty-team" data-team="home">
+      <button class="penalty-button" id="penalty-home" data-action="penalty" data-team="home">
+        <span class="team-name" data-team-name="home"></span>
+        <small>PENALTY</small><small class="state-line" id="penalty-state-home">TAP TO ADD</small>
+      </button>
+      <div class="penalty-chips" id="penalty-chips-home"></div>
+    </div>
   </div>
-  <div class="pair" id="gl">
-    <button class="goal" data-e="GA" data-c="A"><span class="tri"><span data-t="A"></span><span class="sc" id="sA">0</span></span><span class="lbl">GOAL</span></button>
-    <button class="goal h" data-e="GH" data-c="H"><span class="tri"><span data-t="H"></span><span class="sc" id="sH">0</span></span><span class="lbl">GOAL</span></button>
+  <div class="pair" id="goal-row">
+    <button class="goal-button" data-action="goal" data-team="away" data-team-colour="away">
+      <span class="goal-team"><span class="team-name" data-team-name="away"></span><span class="score" id="score-away">0</span></span>
+      <span class="label">GOAL</span>
+    </button>
+    <button class="goal-button" data-action="goal" data-team="home" data-team-colour="home">
+      <span class="goal-team"><span class="team-name" data-team-name="home"></span><span class="score" id="score-home">0</span></span>
+      <span class="label">GOAL</span>
+    </button>
+  </div>
+  <!-- From the menu: an open coach's challenge and an open penalty shot wait here for their result. Hidden otherwise. -->
+  <div class="pending-row" id="pending-review" hidden>
+    <span class="pending-label" id="pending-review-label"></span>
+    <button data-action="review-stands"><span class="label">STANDS</span></button>
+    <button data-action="review-overturned"><span class="label">OVERTURNED</span></button>
+  </div>
+  <div class="pending-row" id="pending-shot" hidden>
+    <span class="pending-label" id="pending-shot-label"></span>
+    <button id="shot-start-pending" data-action="shot-start"><span class="label">SHOT START</span></button>
+    <button data-action="shot-goal"><span class="label">GOAL</span></button>
+    <button data-action="shot-miss"><span class="label">NO GOAL</span></button>
   </div>
 </div>
+
 <!-- Shootout -->
-<div class="board" id="so" hidden>
-  <div class="pair" id="kp">
-    <button class="team" data-e="SA" data-c="A" id="kA"><span class="tri" data-t="A"></span><span class="sc" id="oA">0</span><span class="cap" id="kcA"></span></button>
-    <button class="team h" data-e="SH" data-c="H" id="kH"><span class="tri" data-t="H"></span><span class="sc" id="oH">0</span><span class="cap" id="kcH"></span></button>
+<div class="board" id="shootout-board" hidden>
+  <div class="pair" id="shooter-row">
+    <button class="team-card" id="shooter-away" data-action="shootout-shooter" data-team="away" data-team-colour="away">
+      <span class="team-name" data-team-name="away"></span><span class="score" id="shootout-goals-away">0</span>
+      <span class="caption" id="shooter-caption-away"></span>
+    </button>
+    <button class="team-card" id="shooter-home" data-action="shootout-shooter" data-team="home" data-team-colour="home">
+      <span class="team-name" data-team-name="home"></span><span class="score" id="shootout-goals-home">0</span>
+      <span class="caption" id="shooter-caption-home"></span>
+    </button>
   </div>
-  <button class="start" data-e="SS" id="ss"><span class="lbl">SHOT START</span><small>PUCK OFF THE RED LINE</small></button>
-  <div class="pair" id="yn">
-    <button class="yes" data-e="SY"><span class="lbl">YES</span><small>GOAL</small></button>
-    <button class="no" data-e="SN"><span class="lbl">NO</span><small>NO GOAL</small></button>
+  <button class="shot-start-button" id="shot-start-button" data-action="shootout-shot-started">
+    <span class="label">SHOT START</span><small>PUCK OFF THE RED LINE</small>
+  </button>
+  <div class="pair" id="shootout-result-row">
+    <button class="yes-button" data-action="shootout-goal"><span class="label">YES</span><small>GOAL</small></button>
+    <button class="no-button" data-action="shootout-miss"><span class="label">NO</span><small>NO GOAL</small></button>
   </div>
 </div>
-<!-- Bottom bar: puck DEAD / LIVE toggle (regulation and OT; independent of DANGER / SAFE), then UNDO -->
-<div class="foot">
-  <button class="pk" data-e="PL" id="pk" aria-pressed="false"><span class="lbl" id="pkl">PUCK DEAD</span><small>TAP FOR LIVE</small></button>
-  <!-- Pulled goalie (regulation and OT): the bar opens into one toggle per team (GPA1/GPA0, GPH1/GPH0) + close -->
-  <div class="gp" id="gp">
-    <button class="gpb" id="gpb"><span class="lbl">PULLED GOALIE</span><span class="uc" id="gpc"></span></button>
-    <div class="gpt" id="gpt" hidden>
-      <button class="gpteam" data-e="GPA" data-c="A" id="gpA"><span class="tri" data-t="A"></span><small id="gpsA"></small></button>
-      <button class="gpteam h" data-e="GPH" data-c="H" id="gpH"><span class="tri" data-t="H"></span><small id="gpsH"></small></button>
-      <button class="gpx" id="gpx" aria-label="Close"><span class="lbl">&times;</span></button>
+
+<!-- Bottom bar: puck dead / live, pulled goalie (both regulation and OT only), then UNDO -->
+<div class="footer">
+  <button class="puck-button" id="puck-button" data-action="puck" aria-pressed="false">
+    <span class="label" id="puck-label">PUCK DEAD</span><small id="puck-hint">TAP FOR LIVE</small>
+  </button>
+  <!-- Pulled goalie: the bar opens into one toggle per team + close. Nothing is sent until a team is tapped. -->
+  <div class="goalie-bar" id="goalie-bar">
+    <button class="goalie-open-button" id="goalie-open-button">
+      <span class="label">PULLED GOALIE</span><span class="detail" id="goalie-pulled-teams"></span>
+    </button>
+    <div class="goalie-team-buttons" id="goalie-team-buttons" hidden>
+      <button class="goalie-team-button" id="goalie-away" data-action="goalie" data-team="away" data-team-colour="away">
+        <span class="team-name" data-team-name="away"></span><small id="goalie-state-away"></small>
+      </button>
+      <button class="goalie-team-button" id="goalie-home" data-action="goalie" data-team="home" data-team-colour="home">
+        <span class="team-name" data-team-name="home"></span><small id="goalie-state-home"></small>
+      </button>
+      <button class="goalie-close-button" id="goalie-close-button" aria-label="Close"><span class="label">&times;</span></button>
     </div>
   </div>
-  <button class="undo" data-e="U" id="undo"><span class="lbl">UNDO</span><span class="uc" id="uc"></span></button>
+  <button class="undo-button" id="undo-button" data-action="undo">
+    <span class="label">UNDO</span><span class="detail" id="undo-target"></span>
+  </button>
 </div>
-<div class="setup" id="setup" hidden>
-  <header class="hd"><a class="back" href="/caller/">&lsaquo; Games</a><div class="title" id="stitle"></div></header>
-  <div class="last">TEAMS AS YOU SEE THEM ON THE ICE</div>
+
+<!-- Sides screen: shown before the first event of a game (and again if UNDO takes the sides back) -->
+<div class="sides-screen" id="sides-screen" hidden>
+  <header class="header"><a class="back" href="/caller/">&lsaquo; Games</a><div class="game-title" id="sides-title"></div></header>
+  <div class="last-action">TEAMS AS YOU SEE THEM ON THE ICE</div>
   <div class="sides" id="sides">
-    <div class="side" id="sdA"><span class="tri" id="snA"></span></div>
-    <div class="side" id="sdH"><span class="tri" id="snH"></span></div>
+    <div class="side" data-team="away" data-team-colour="away"><span class="team-name" data-team-name="away"></span></div>
+    <div class="side" data-team="home" data-team-colour="home"><span class="team-name" data-team-name="home"></span></div>
   </div>
-  <div class="sbar">
-    <button class="flipb" id="flip"><span class="lbl">FLIP</span></button>
-    <button class="confirm" data-e="L" id="confirm"><span class="lbl">CONFIRM</span></button>
+  <div class="sides-buttons">
+    <button class="flip-button" id="flip-button"><span class="label">FLIP</span></button>
+    <button class="confirm-button" id="confirm-sides-button" data-action="confirm-sides"><span class="label">CONFIRM</span></button>
   </div>
 </div>
-<!-- Penalty length, asked when a delayed penalty is ended (DPH2/4/5, DPA2/4/5) -->
-<div class="pen" id="pen" hidden>
-  <div class="penbox">
-    <div class="pentitle"><span id="pent"></span> PENALTY LENGTH</div>
-    <div class="penlens">
-      <button data-e="P2"><span class="lbl">2</span><small>MIN</small></button>
-      <button data-e="P4"><span class="lbl">4</span><small>MIN</small></button>
-      <button data-e="P5"><span class="lbl">5</span><small>MIN</small></button>
+
+<!-- One delayed penalty, opened as soon as PENALTY is tapped and again from its chip: ARM DOWN (the delayed call is over) and its length. Nothing here is
+     required: they are separate taps, in either order, and the length can be changed while the chip shows. -->
+<div class="penalty-popup" id="penalty-popup" hidden>
+  <div class="penalty-box">
+    <div class="penalty-title"><span id="penalty-team"></span> PENALTY · <span id="penalty-status"></span></div>
+    <button class="penalty-end-button" id="penalty-end-button" data-action="penalty-end">
+      <span class="label">ARM DOWN</span><small>DELAYED CALL OVER</small>
+    </button>
+    <div class="penalty-lengths">
+      <button data-action="penalty-outcome" data-outcome="minor"><span class="label">2</span><small>MIN</small></button>
+      <button data-action="penalty-outcome" data-outcome="double_minor"><span class="label">4</span><small>MIN</small></button>
+      <button data-action="penalty-outcome" data-outcome="major"><span class="label">5</span><small>MIN</small></button>
+      <button data-action="penalty-outcome" data-outcome="no_penalty"><span class="label">NO</span><small>PENALTY</small></button>
     </div>
-    <button class="pcancel" id="pcancel"><span class="lbl">CANCEL</span></button>
+    <button class="penalty-cancel-button" id="penalty-cancel-button"><span class="label">LATER</span><small>OR TAP OUTSIDE</small></button>
   </div>
 </div>
+
+<!-- The menu (header ☰): rarer events. One tap opens it, a second picks an item; CLOSE or a tap outside closes it. -->
+<div class="penalty-popup" id="menu-popup" hidden>
+  <div class="penalty-box menu-box">
+    <div class="menu-view" id="menu-items">
+      <div class="penalty-title">MENU</div>
+      <button id="menu-challenge-button"><span class="label">COACH'S CHALLENGE</span><small id="menu-challenge-hint"></small></button>
+      <button id="menu-shot-button"><span class="label">PENALTY SHOT</span><small id="menu-shot-hint"></small></button>
+    </div>
+    <div class="menu-view" id="menu-challenge" hidden>
+      <div class="penalty-title">COACH'S CHALLENGE</div>
+      <button id="challenge-target-button"><small>ABOUT</small><span class="label" id="challenge-target"></span><small id="challenge-target-hint"></small></button>
+      <div class="penalty-title">WHO CHALLENGES?</div>
+      <div class="pair">
+        <button data-action="challenge" data-team="away" data-team-colour="away"><span class="team-name" data-team-name="away"></span></button>
+        <button data-action="challenge" data-team="home" data-team-colour="home"><span class="team-name" data-team-name="home"></span></button>
+      </div>
+    </div>
+    <div class="menu-view" id="menu-shot" hidden>
+      <div class="penalty-title">PENALTY SHOT · WHO SHOOTS?</div>
+      <div class="pair">
+        <button data-action="shot-awarded" data-team="away" data-team-colour="away"><span class="team-name" data-team-name="away"></span></button>
+        <button data-action="shot-awarded" data-team="home" data-team-colour="home"><span class="team-name" data-team-name="home"></span></button>
+      </div>
+    </div>
+    <button class="penalty-cancel-button" id="menu-close-button"><span class="label">CLOSE</span><small>OR TAP OUTSIDE</small></button>
+  </div>
+</div>
+
 <div class="flash" id="flash"></div>
-<script src="/static/common.js"></script>
+<script src="/static/rules.js"></script>
+<script src="/static/teams.js"></script>
+<script src="/static/pages.js"></script>
+<script src="/static/prompts.js"></script>
 <script src="/static/caller.js"></script>
 <script src="/static/tour.js"></script>
 </body>

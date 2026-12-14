@@ -1,4 +1,4 @@
-module nba-caller
+module nhl-caller
 
 go 1.27.4
 

@@ -8,43 +8,78 @@
 <link rel="stylesheet" href="/static/trader.css">
 </head>
 <body class="trader">
-<header class="top">
+<header class="top-bar">
   <a class="back" href="/trader/">&lsaquo; Games</a>
-  <h1 id="title"></h1>
-  <div class="pills">
-    <span class="pill" id="callerPill">Caller: &hellip;</span>
-    <span class="pill" id="feedPill">Feed: connecting</span>
+  <h1 id="game-title"></h1>
+  <div class="status-pills">
+    <span class="pill" id="caller-status">Caller &hellip;</span>
+    <span class="pill" id="feed-status">Feed connecting</span>
   </div>
 </header>
 
-<section class="state">
-  <div class="team" id="teamA"><div class="tri"></div><div class="score">0</div><div class="poss"></div><div class="so"></div><div class="dpen">Delayed penalty</div><div class="gpul">Goalie pulled</div></div>
-  <div class="mid">
-    <div class="qtr" id="qtr"></div>
-    <div class="danger" id="danger"></div>
-    <div class="ft" id="ft"></div>
-    <div class="ft" id="rv"></div>
-    <div class="ft" id="pk"></div>
+<section class="game-state" id="game-state">
+  <div class="team-panel" id="team-away">
+    <div class="team-name"></div>
+    <div class="score">0</div>
+    <div class="highlight-caption"></div>
+    <div class="shootout-goals"></div>
+    <div class="badge penalty-badge" hidden></div>
+    <div class="badge goalie-pulled-badge" hidden>Goalie pulled</div>
   </div>
-  <div class="team" id="teamH"><div class="tri"></div><div class="score">0</div><div class="poss"></div><div class="so"></div><div class="dpen">Delayed penalty</div><div class="gpul">Goalie pulled</div></div>
+  <div class="middle">
+    <div class="period" id="period"></div>
+    <div class="safety" id="safety"></div>
+    <div class="notice" id="shot-notice"></div>
+    <div class="notice" id="review-notice"></div>
+    <div class="notice" id="puck-notice"></div>
+  </div>
+  <div class="team-panel" id="team-home">
+    <div class="team-name"></div>
+    <div class="score">0</div>
+    <div class="highlight-caption"></div>
+    <div class="shootout-goals"></div>
+    <div class="badge penalty-badge" hidden></div>
+    <div class="badge goalie-pulled-badge" hidden>Goalie pulled</div>
+  </div>
 </section>
 
-<section class="last" id="last">
-  <div class="cap">Last event</div>
-  <div class="lbl" id="lastLbl">No events yet</div>
-  <div class="time" id="lastTime"></div>
+<section class="last-event" id="last-event">
+  <div class="caption">Last event</div>
+  <div class="label" id="last-event-label">No events yet</div>
+  <div class="time" id="last-event-time"></div>
 </section>
 
-<section class="log">
+<!-- Prompts: questions sent to the caller. For now this page sends them; later the selection service will.
+     "Ask caller" on a goal or penalty row below opens the form for that event. -->
+<section class="prompts" id="prompts">
+  <div class="prompts-head">
+    <span class="caption">Prompts to caller <span id="prompt-count"></span></span>
+    <button id="ask-general">Ask about something the caller has not entered</button>
+  </div>
+  <div class="ask-form" id="ask-form" hidden>
+    <span class="ask-title" id="ask-title"></span>
+    <select id="ask-claim" aria-label="What to ask"></select>
+    <select id="ask-length" aria-label="Penalty length"></select>
+    <input id="ask-text" type="text" maxlength="280" placeholder="Note for the caller (optional)">
+    <button id="ask-send">Send to caller</button>
+    <button id="ask-cancel">Cancel</button>
+    <span class="ask-error" id="ask-error"></span>
+  </div>
+  <div class="prompt-list" id="prompt-list"></div>
+</section>
+
+<section class="event-log" id="event-log">
   <table>
     <thead>
-      <tr><th class="n">#</th><th>Event</th><th>Phone tap</th><th>Server rcvd</th><th>Trader rcvd</th><th class="n">Delay ms</th></tr>
+      <tr><th class="number">#</th><th>Event</th><th>Phone tap</th><th>Server received</th><th>Trader received</th><th class="number">Delay ms</th></tr>
     </thead>
-    <tbody id="rows"></tbody>
+    <tbody id="event-rows"></tbody>
   </table>
 </section>
 
-<script src="/static/common.js"></script>
+<script src="/static/rules.js"></script>
+<script src="/static/pages.js"></script>
+<script src="/static/prompts.js"></script>
 <script src="/static/trader.js"></script>
 <script src="/static/tour.js"></script>
 </body>

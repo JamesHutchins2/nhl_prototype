@@ -14,14 +14,15 @@
 <title>NHL Caller</title>
 </head>
 <body>
-<main class="sched">
+<main class="schedule">
   <h1>Today's games</h1>
-  <p class="sub">&nbsp;</p>
+  <p class="schedule-date">&nbsp;</p>
   <div id="games"><p class="dim">Loading…</p></div>
 </main>
-<script src="/static/common.js"></script>
+<script src="/static/teams.js"></script>
+<script src="/static/pages.js"></script>
 <script>
-  NBA.renderSchedule(document.getElementById('games'));
+  Pages.renderSchedule(document.getElementById('games'));
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/caller/sw.js', { scope: '/caller/' });
 </script>
 </body>
