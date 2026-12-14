@@ -155,7 +155,7 @@ func testState(safety, period string) string {
 		safetyJSON = `"` + safety + `"`
 	}
 	return `{"period":"` + period + `","safety":` + safetyJSON + `,"score":{"home":0,"away":0},"possession":null,` +
-		`"delayedPenalty":{"home":false,"away":false},"potentialReview":false,"puckLive":false,` +
+		`"penalties":[],"potentialReview":false,"puckLive":false,` +
 		`"goaliePulled":{"home":false,"away":false},` +
 		`"shootout":{"shooter":null,"shotInProgress":false,"goals":{"home":0,"away":0}},"leftTeamInFirstPeriod":"away"}`
 }

@@ -107,3 +107,28 @@ body.trader {
   .event-log th:first-child { width: 48px; }
   .event-log th:last-child { width: 88px; }
 }
+
+/* ---------- prompts to the caller: the form, and every prompt with its status ---------- */
+.prompts { border: 1.5px solid var(--line-dim); border-radius: var(--radius); padding: 8px 12px; display: grid; gap: 8px; }
+.prompts button, .ask-button, .prompts select, .prompts input {
+  font: inherit; font-size: 13px; color: var(--text); background: var(--background);
+  border: 1.5px solid var(--line); border-radius: var(--radius); padding: 4px 10px; min-height: 30px;
+}
+.prompts button, .ask-button { font-weight: 700; cursor: pointer; }
+.prompts button:hover, .ask-button:hover { border-color: var(--warning); color: var(--warning); }
+.prompts-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.prompts-head .caption { font-size: 12px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--text-dim); }
+.ask-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ask-form[hidden], .ask-form [hidden] { display: none; }
+.ask-title { font-weight: 700; }
+.ask-form input { flex: 1; min-width: 180px; }
+#ask-send { background: var(--warning); color: var(--warning-ink); border-color: var(--warning); }
+.ask-error { color: var(--bad); font-size: 13px; }
+.prompt-list { display: grid; gap: 4px; max-height: 132px; overflow-y: auto; }
+.prompt-row { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.prompt-row .prompt-text { flex: 1; min-width: 0; }
+.prompt-row .sentence { font-weight: 700; }
+.prompt-row .context { font-size: 12px; color: var(--text-dim); }
+.prompt-row.withdrawn .sentence { color: var(--text-dim); text-decoration: line-through; }
+.event-log .ask-button { float: right; min-height: 0; padding: 1px 8px; font-size: 12px; margin-left: 8px; }
+.event-log tr.undone .ask-button { display: none; }

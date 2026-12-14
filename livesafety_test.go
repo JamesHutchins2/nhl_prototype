@@ -87,18 +87,18 @@ func TestLiveSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range []Event{
-		parsedEvent(t, 1, "sides_confirmed", `"leftTeam":"away"`, "", "P1"),       // no safety state yet: nothing
-		parsedEvent(t, 2, "danger", "", "danger", "P1"),                           // DANGER
-		parsedEvent(t, 3, "goal", `"team":"home"`, "danger", "P1"),                // a goal in regulation sets DANGER again: sent though unchanged
-		parsedEvent(t, 4, "safe", "", "safe", "P1"),                               // SAFE
-		parsedEvent(t, 5, "safe", "", "safe", "P1"),                               // SAFE again: sent
-		parsedEvent(t, 6, "puck_live", "", "safe", "P1"),                          // does not touch safety: nothing
-		parsedEvent(t, 7, "undo", `"undoes":6`, "safe", "P1"),                     // undo, state unchanged: nothing
-		parsedEvent(t, 8, "undo", `"undoes":5`, "safe", "P1"),                     // undo, state unchanged: nothing
-		parsedEvent(t, 9, "undo", `"undoes":4`, "danger", "P1"),                   // undo of SAFE: back to DANGER, sent
-		parsedEvent(t, 10, "period_changed", `"period":"OT"`, "danger", "OT"),     // period change: nothing
-		parsedEvent(t, 11, "goal", `"team":"away"`, "danger", "OT"),               // a goal in OT does not set safety: nothing
-		parsedEvent(t, 12, "delayed_penalty_on", `"team":"away"`, "danger", "OT"), // nor does a delayed penalty in OT
+		parsedEvent(t, 1, "sides_confirmed", `"leftTeam":"away"`, "", "P1"),               // no safety state yet: nothing
+		parsedEvent(t, 2, "danger", "", "danger", "P1"),                                   // DANGER
+		parsedEvent(t, 3, "goal", `"team":"home"`, "danger", "P1"),                        // a goal in regulation sets DANGER again: sent though unchanged
+		parsedEvent(t, 4, "safe", "", "safe", "P1"),                                       // SAFE
+		parsedEvent(t, 5, "safe", "", "safe", "P1"),                                       // SAFE again: sent
+		parsedEvent(t, 6, "puck_live", "", "safe", "P1"),                                  // does not touch safety: nothing
+		parsedEvent(t, 7, "undo", `"undoes":6`, "safe", "P1"),                             // undo, state unchanged: nothing
+		parsedEvent(t, 8, "undo", `"undoes":5`, "safe", "P1"),                             // undo, state unchanged: nothing
+		parsedEvent(t, 9, "undo", `"undoes":4`, "danger", "P1"),                           // undo of SAFE: back to DANGER, sent
+		parsedEvent(t, 10, "period_changed", `"period":"OT"`, "danger", "OT"),             // period change: nothing
+		parsedEvent(t, 11, "goal", `"team":"away"`, "danger", "OT"),                       // a goal in OT does not set safety: nothing
+		parsedEvent(t, 12, "penalty_called", `"team":"away","ref":"p12"`, "danger", "OT"), // nor does a penalty in OT
 	} {
 		if err := g.addEvent(e); err != nil {
 			t.Fatal(err)
@@ -119,7 +119,7 @@ func TestLiveSafety(t *testing.T) {
 	}
 	g.addEvent(parsedEvent(t, 13, "undo", `"undoes":12`, "danger", "OT"))
 	g.addEvent(parsedEvent(t, 14, "period_changed", `"period":"P3"`, "danger", "P3"))
-	g.addEvent(parsedEvent(t, 15, "delayed_penalty_on", `"team":"home"`, "danger", "P3"))
+	g.addEvent(parsedEvent(t, 15, "penalty_called", `"team":"home","ref":"p15"`, "danger", "P3"))
 	expectSafe(t, received, 12345, false)
 }
 
@@ -371,7 +371,7 @@ func waitCallers(t *testing.T, s *server, id string, n int) {
 			continue
 		}
 		g.mu.Lock()
-		callers := g.callers
+		callers := len(g.callers)
 		g.mu.Unlock()
 		if callers == n {
 			return
@@ -443,11 +443,37 @@ func TestSetsSafety(t *testing.T) {
 		want              bool
 	}{
 		{"danger", "P1", true}, {"safe", "OT", true}, {"goal", "P3", true}, {"goal", "OT", false},
-		{"delayed_penalty_on", "P2", true}, {"delayed_penalty_on", "OT", false},
-		{"delayed_penalty_off", "P1", false}, {"puck_live", "P1", false}, {"undo", "P1", false},
+		{"penalty_called", "P2", true}, {"penalty_called", "OT", false},
+		{"delayed_penalty_ended", "P1", false}, {"penalty_outcome", "P1", false},
+		{"puck_live", "P1", false}, {"undo", "P1", false},
 	} {
 		if got := setsSafety(c.eventType, c.period); got != c.want {
 			t.Errorf("setsSafety(%s, %s) = %t", c.eventType, c.period, got)
 		}
 	}
+}
+
+// An event with safetySet (rules.js worked out that it set level 1) is sent even when the state did not change:
+// a scored penalty shot, a lost coach's challenge (its automatic penalty), a goal awarded by a review.
+func TestLiveSafetySafetySetFlag(t *testing.T) {
+	received, _ := fakeLiveSafety(t, 0)
+	g, err := loadGame(t.TempDir(), "12345", "ATL", "BOS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.logFile.Close()
+	for _, e := range []Event{
+		parsedEvent(t, 1, "danger", "", "danger", "P1"),                                                                     // DANGER
+		parsedEvent(t, 2, "penalty_shot_awarded", `"team":"home","ref":"s2"`, "danger", "P1"),                               // nothing
+		parsedEvent(t, 3, "penalty_shot_result", `"ref":"s2","scored":true,"safetySet":true`, "danger", "P1"),               // a goal: DANGER again
+		parsedEvent(t, 4, "review_opened", `"ref":"r4","team":"away","targetKind":"goal","targetRef":"g3"`, "danger", "P1"), // nothing
+		parsedEvent(t, 5, "review_result", `"ref":"r4","result":"stands","safetySet":true`, "danger", "P1"),                 // lost: a penalty, DANGER again
+		parsedEvent(t, 6, "review_opened", `"ref":"r6","team":"away","targetKind":"goal","targetRef":"g3"`, "danger", "P1"),
+		parsedEvent(t, 7, "review_result", `"ref":"r6","result":"overturned"`, "danger", "P1"), // goal off: nothing
+	} {
+		if err := g.addEvent(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectSafe(t, received, 12345, false, false, false)
 }

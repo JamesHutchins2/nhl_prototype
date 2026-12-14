@@ -46,8 +46,11 @@ type game struct {
 	lastSeq int64         // highest seq in the log
 	safety  string        // state.safety after the last event: "", "danger" or "safe" (for the live safety feed)
 
+	inbound []loggedInbound  // every inbound message of the log (prompts and withdrawals), in order; see inbound.go
+	seen    map[string]int64 // prompt id -> when the caller's phone first showed it
+
 	connections int // everything using the game, HTTP requests included; at 0 the game is closed
-	callers     int // caller WebSockets
+	callers     map[*connection]bool
 	traders     map[*connection]bool
 
 	stopKeepAlive context.CancelFunc // stops the Ubiq keep-alive sender; nil when none runs (see livesafety.go)
@@ -87,7 +90,7 @@ func loadGame(dataDir, id, home, away string) (*game, error) {
 		}
 	}
 
-	g := &game{id: id, logFile: file, traders: map[*connection]bool{}}
+	g := &game{id: id, logFile: file, callers: map[*connection]bool{}, traders: map[*connection]bool{}, seen: map[string]int64{}}
 	unreadable := 0
 	for _, line := range bytes.Split(contents, []byte("\n")) {
 		if len(line) == 0 {
@@ -98,6 +101,9 @@ func loadGame(dataDir, id, home, away string) (*game, error) {
 			Type  string          `json:"type"`
 			Game  json.RawMessage `json:"game"`
 			State json.RawMessage `json:"state"`
+
+			Inbound json.RawMessage `json:"inbound"` // an inbound message's line
+			Seen    *seenRecord     `json:"seen"`    // a prompt reached the caller's phone
 
 			OldMeta json.RawMessage `json:"meta"` // only in logs written by the old short-code format
 			OldSeq  *int64          `json:"s"`
@@ -111,6 +117,15 @@ func loadGame(dataDir, id, home, away string) (*game, error) {
 			return nil, fmt.Errorf("%w: run scripts/convert_logs on it first", errOldLogFormat)
 		case event.Game != nil:
 			// the game line: nothing to load
+		case event.Inbound != nil:
+			var inbound Inbound
+			if json.Unmarshal(event.Inbound, &inbound) != nil || inbound.ID == "" {
+				unreadable++
+				break
+			}
+			g.inbound = append(g.inbound, loggedInbound{id: inbound.ID, isPrompt: inbound.Prompt != nil, line: event.Inbound})
+		case event.Seen != nil:
+			g.seen[event.Seen.ID] = event.Seen.At
 		case event.Seq <= 0 || event.Type == "":
 			unreadable++
 		default:
@@ -135,6 +150,7 @@ func (g *game) sendToTraders(message []byte) {
 
 // history builds the history message. A caller resuming with afterSeq = its highest acknowledged seq gets only the
 // events after it, if the log goes that far; otherwise (and for traders, afterSeq = 0) it gets every event.
+// Inbound messages are always sent in full: there are few, and the phone may have missed any of them.
 func (g *game) history(afterSeq int64) []byte {
 	first := 0
 	if afterSeq > 0 && afterSeq <= g.lastSeq {
@@ -149,12 +165,18 @@ func (g *game) history(afterSeq int64) []byte {
 	for _, event := range g.events[first:] {
 		lines = append(lines, event.line)
 	}
+	inbound := make([]json.RawMessage, 0, len(g.inbound))
+	for _, message := range g.inbound {
+		inbound = append(inbound, message.line)
+	}
 	return mustJSON(historyMessage{
 		Type:            "history",
 		ServerTime:      nowMillis(),
-		CallerConnected: g.callers > 0,
+		CallerConnected: len(g.callers) > 0,
 		ResumedAfterSeq: afterSeq,
 		Events:          lines,
+		Inbound:         inbound,
+		Seen:            g.seen,
 	})
 }
 
@@ -181,7 +203,7 @@ func (g *game) addEvent(event Event) error {
 	g.lastSeq = event.Seq
 	g.events = append(g.events, loggedEvent{seq: event.Seq, line: line})
 	g.sendToTraders(eventMessage(line))
-	g.recordSafety(event.Type, event.State)
+	g.recordSafety(event.Type, event.SafetySet, event.State)
 	return g.logFile.Sync()
 }
 
@@ -207,8 +229,8 @@ func (s *server) joinGame(id, home, away string, conn *connection, isCaller bool
 	case conn == nil:
 		return g, nil
 	case isCaller:
-		g.callers++
-		if g.callers == 1 {
+		g.callers[conn] = true
+		if len(g.callers) == 1 {
 			g.sendToTraders(callerStatusMessage(true))
 			g.startKeepAlive()
 			g.sendSafetyToUbiq() // the caller is (back): tell Ubiq the state in force, see sendSafetyToUbiq
@@ -230,8 +252,8 @@ func (s *server) leaveGame(g *game, conn *connection, isCaller bool) {
 	switch {
 	case conn == nil:
 	case isCaller:
-		g.callers--
-		if g.callers == 0 {
+		delete(g.callers, conn)
+		if len(g.callers) == 0 {
 			g.sendToTraders(callerStatusMessage(false))
 			g.endKeepAlive()
 		}

@@ -2,7 +2,7 @@
 // (stale-while-revalidate), so the page opens instantly on bad arena signal.
 // Not cached: other sites (ESPN, team logos), live data (history, schedule), and anything that isn't a GET.
 'use strict';
-const CACHE_NAME = 'caller-v43'; // bump to drop every cached file on the next visit
+const CACHE_NAME = 'caller-v49'; // bump to drop every cached file on the next visit
 const LIVE_PATHS = ['/caller/history', '/caller/schedule'];
 
 self.addEventListener('install', () => self.skipWaiting());

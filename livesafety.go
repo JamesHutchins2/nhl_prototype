@@ -252,12 +252,12 @@ func callerPingTiming() (every, timeout time.Duration) {
 }
 
 // setsSafety reports whether an event type sets the safety state in this period, as Rules.applyEvents does in
-// web/static/rules.js: danger and safe always, and in regulation a goal or a delayed penalty going on.
+// web/static/rules.js: danger and safe always, and in regulation a goal or a penalty call (an arm going up).
 func setsSafety(eventType, period string) bool {
 	switch eventType {
 	case "danger", "safe":
 		return true
-	case "goal", "delayed_penalty_on":
+	case "goal", "penalty_called":
 		return isRegulation(period)
 	}
 	return false
@@ -265,11 +265,13 @@ func setsSafety(eventType, period string) bool {
 
 // recordSafety notes the safety state after a new event, and sends it to Ubiq when the event sets it (even to the
 // same value) or changes it (an undo). g.mu must be held, which keeps a game's messages in log order.
-func (g *game) recordSafety(eventType string, state json.RawMessage) {
+// safetySet is the event's own flag: rules.js worked out that it set level 1. That covers what the type alone cannot
+// tell (a scored penalty shot, a goal awarded by a review, the penalty of a lost coach's challenge).
+func (g *game) recordSafety(eventType string, safetySet bool, state json.RawMessage) {
 	before := g.safety
 	safety, period := safetyAndPeriod(state)
 	g.safety = safety
-	if setsSafety(eventType, period) || safety != before {
+	if setsSafety(eventType, period) || safetySet || safety != before {
 		g.sendSafetyToUbiq()
 	}
 }

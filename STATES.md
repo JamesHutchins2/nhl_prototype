@@ -20,7 +20,7 @@ Set by `period_changed`. A game starts at P1.
 | Value | Meaning | Set by |
 |---|---|---|
 | `null` | Not called yet (start of game) | — |
-| `"danger"` | **DANGER** | `danger`. In regulation, also `goal` and `delayed_penalty_on` |
+| `"danger"` | **DANGER** | `danger`. In regulation, also `goal` and `penalty_called` |
 | `"safe"` | **SAFE** | `safe` only. Undoing the event that set danger also takes it away |
 
 - It carries over when the period changes.
@@ -40,15 +40,17 @@ Set by `period_changed`. A game starts at P1.
 
 Set by `possession`.
 
-## 5. Delayed penalty (`delayedPenalty.home`, `delayedPenalty.away`), regulation and OT
+## 5. Delayed penalties (`penalties`), regulation and OT
 
-| Value | Meaning |
-|---|---|
-| `false` | No delayed penalty on that team |
-| `true` | Delayed penalty on that team |
+One record per delayed penalty called, oldest first, any number per team at once: `{id, team, calledSeq, delayed, outcome}`.
 
-- **On:** `delayed_penalty_on`.
-- **Off:** `delayed_penalty_off`, with `minutes` 2, 4 or 5 (logs converted from the old format may have no length).
+| Field | Values | Set by |
+|---|---|---|
+| `delayed` | `true`: the arm is up. `false`: the delayed call is over | `true` by `penalty_called`; `false` by `delayed_penalty_ended` (ARM DOWN), by `puck_dead` for every penalty that already has a length, and by `penalty_outcome` when a `puck_dead` has been tapped since the call (`whistled`); never by a goal, and never automatically for a penalty called while the puck was already dead |
+| `outcome` | `null` (length not known yet), `"minor"` (2), `"double_minor"` (4), `"major"` (5), `"no_penalty"` | `penalty_outcome`, at any time, before or after ARM DOWN; it may be changed |
+
+- The app tracks only the delayed call, never the time a penalty is served.
+- Logs from before penalty records (`delayed_penalty_on` / `delayed_penalty_off` with `minutes`) replay into the same records.
 
 ## 6. Potential review (`potentialReview`)
 
@@ -57,7 +59,38 @@ Set by `possession`.
 | `false` | Off |
 | `true` | **POTENTIAL REVIEW** on |
 
-Set by `review_on` and `review_off`.
+Set by `review_on` and `review_off`. Since 14 Dec the toggle is a review record like any other (below): `review_on`
+opens a review about nothing with no team, `review_off` ends it as `stands`, and `potentialReview` is `true` exactly
+while such a review is open. Only one review can be open at a time, a coach's challenge included.
+
+### 6a. Reviews and coach's challenges (`reviews`, `failedChallenges`, `goals`)
+
+`reviews` lists every review: `{ id, openedSeq, targetKind, targetRef, challengeBy, result }`.
+
+| Field | Values |
+|---|---|
+| `targetKind` / `targetRef` | `goal`, `penalty` or `penalty_shot` with the record's id; `none` with `null` (nothing entered) |
+| `challengeBy` | `home` / `away` for a coach's challenge (regulation only); `null` for the toggle |
+| `result` | `null` while open; then `stands`, `overturned` (also `reduced`, `upgraded`, `goal_awarded` in the rules, not offered on the caller page) |
+
+- `review_opened { ref, team?, targetKind, targetRef? }` opens one; `review_result { ref, result }` ends it.
+- `overturned` on a goal marks it `overturned` in `goals` (`{ id, team, seq, period, overturned, penaltyShot }`, one per
+  goal, id `g<seq>`) and takes it off `score`. A penalty that goal had made NO PENALTY (`washedOutBy`) goes back to no
+  length. `overturned` on a penalty sets its outcome to `rescinded`.
+- `stands` on a challenge is a lost challenge: `failedChallenges[team]` goes up and a penalty `<review id>:penalty` is
+  added to that team with `auto: "failed_challenge"`, outcome `minor` the first time and `double_minor` after, arm
+  not up. Like any penalty it sets DANGER in regulation.
+
+### 6b. Penalty shots (`penaltyShots`)
+
+`{ id, team, stage, goalRef, resultSeq }`, `stage` = `awarded` → `in_progress` → `scored` / `missed`.
+
+- `penalty_shot_awarded { team, ref }`, `penalty_shot_started { ref }` (may be skipped), `penalty_shot_result { ref, scored }`.
+- One open at a time; regulation and OT, not the shootout. A scored shot adds a goal (`penaltyShot: true`, `goalRef`
+  names it) and sets DANGER in regulation.
+
+An event that set DANGER / SAFE carries `safetySet: true`; the server sends the Ubiq message for those (and, as
+before, for any change of `safety`), so a scored penalty shot or a lost challenge re-sends DANGER like a goal does.
 
 ## 7. Puck (`puckLive`)
 

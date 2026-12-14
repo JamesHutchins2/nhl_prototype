@@ -151,7 +151,7 @@ to `LIVE_SAFETY_URL` (NTLM with `UBIQ_API_*`; JSON). **This message is Ubiq's fo
 
 (`eventId` = the game id; `safe` = `state.safety == "safe"`; `sentAt` = UTC time of the attempt.)
 
-- Sent for each new (not duplicate) logged event that is `danger` or `safe`, or `goal` / `delayed_penalty_on` in regulation, or any
+- Sent for each new (not duplicate) logged event that is `danger` or `safe`, or `goal` / `penalty_called` in regulation, or any
   event that changes `state.safety` (an `undo`). Never while `state.safety` is `null`, nor for a non-numeric game id (the demo game).
 - **Re-sent** (the state in force) when the game's caller count goes 0 → 1 (a caller connects or reconnects), and when the keep-alive
   works again after failing.
@@ -175,7 +175,7 @@ game, never for the demo game, no retries (the next tick is the retry). Caller W
   Lines that don't parse are left in the file but skipped. A log in the old short-code format (`{"meta":…}`, `{"s":…,"e":…}`)
   is refused (the game can't be opened) until `scripts/convert_logs` has converted it: appending to it would mix two formats.
 - Games are loaded on their first connection and closed when they have none.
-- WebSocket connections: read limit 4096 bytes; pinged every 15 s (callers more often, see above); each has an outbound queue
+- WebSocket connections: read limit 16384 bytes; pinged every 15 s (callers more often, see above); each has an outbound queue
   (256 messages, 5 s write timeout; a full queue drops the connection).
 
 ### Events
@@ -185,7 +185,8 @@ What the caller sends (on the WebSocket and as the POST body), and what each log
 ```json
 {"seq": 42, "type": "goal", "team": "home", "tappedAt": 1765213456123,
  "state": {"period": "P2", "safety": "danger", "score": {"home": 3, "away": 1}, "possession": null,
-           "delayedPenalty": {"home": false, "away": false}, "potentialReview": false, "puckLive": true,
+           "penalties": [{"id": "p12", "team": "away", "calledSeq": 12, "delayed": false, "outcome": "minor"}],
+           "potentialReview": false, "puckLive": true,
            "goaliePulled": {"home": false, "away": false},
            "shootout": {"shooter": null, "shotInProgress": false, "goals": {"home": 0, "away": 0}},
            "leftTeamInFirstPeriod": "away"}}
@@ -201,11 +202,12 @@ Fields:
 | `type` | always | one of the event types below |
 | `team` | types marked *team* | `"home"` / `"away"` |
 | `period` | `period_changed` | the new period |
-| `minutes` | `delayed_penalty_off`, optional | penalty length: `2`, `4` or `5` |
+| `ref` | `penalty_called`, `delayed_penalty_ended`, `penalty_outcome` | the penalty's id. `penalty_called` makes it: `p<seq>` |
+| `outcome` | `penalty_outcome` | what the penalty turned out to be: `minor` (2), `double_minor` (4), `major` (5) or `no_penalty` (the caller's choices); also accepted: `match`, `misconduct`, `game_misconduct`, `rescinded` |
 | `leftTeam` | `sides_confirmed` | team on the caller's left in the 1st period |
 | `undoes` | `undo` | the seq of the event it takes back |
 | `tappedAt` | always | phone time of the tap |
-| `state` | always | the full [game state](#game-state) after this event (≤ 1024 bytes) |
+| `state` | always | the full [game state](#game-state) after this event (≤ 8192 bytes) |
 
 Event types (what may be tapped when is enforced by the caller page, `Rules.isAllowed`):
 
@@ -216,8 +218,9 @@ Event types (what may be tapped when is enforced by the caller page, `Rules.isAl
 | `danger` | | **DANGER** | regulation, not already danger |
 | `safe` | | **SAFE** | regulation (again while safe is allowed: it re-sends SAFE to Ubiq) |
 | `possession` | team | possession in overtime | OT, not already that team |
-| `delayed_penalty_on` | team | delayed penalty arm goes up. Sets danger in regulation | regulation or OT, not already on for that team |
-| `delayed_penalty_off` | team | delayed penalty ends, with `minutes`. Safety stays as it is | that team's delayed penalty is on |
+| `penalty_called` | team (`ref`) | a delayed penalty's arm goes up: a new penalty record, arm up, no length. Sets danger in regulation. Blocks nothing | regulation or OT, any number per team, also with others open |
+| `delayed_penalty_ended` | (`ref`) | that penalty's arm comes down: the delayed call is over (not the time served, which the app never tracks). Nothing else ends it, not `puck_dead`, a goal or a length. Safety stays as it is | regulation or OT, that penalty's arm is up |
+| `penalty_outcome` | (`ref`, `outcome`) | that penalty's length, before or after its arm comes down; may be changed. Safety stays as it is | regulation or OT, a different outcome from the one it has |
 | `goal` | team | +1 to the score. Sets danger in regulation | regulation or OT |
 | `review_on` / `review_off` | | potential review | regulation or OT, toggling |
 | `puck_live` / `puck_dead` | | puck in play / whistle (the game starts dead) | regulation or OT, toggling |
@@ -227,7 +230,10 @@ Event types (what may be tapped when is enforced by the caller page, `Rules.isAl
 | `shootout_goal` / `shootout_miss` | | result of the attempt; the other team becomes the shooter | shootout, shot in progress |
 | `undo` | (`undoes`) | takes back the most recent event not yet undone; tap again to go further back | something to undo |
 
-The server checks the shape (type known, required fields present and valid, `state` a JSON object of at most 1024 bytes), not
+Logs written before penalty records may hold `delayed_penalty_on` / `delayed_penalty_off` (with `minutes`). The server no longer
+accepts them; `Rules.applyEvents` still replays them as a penalty `p<seq>` and its arm coming down with that length.
+
+The server checks the shape (type known, required fields present and valid, `state` a JSON object of at most 8192 bytes), not
 whether the event makes sense in the game.
 
 ### Game state
@@ -238,10 +244,10 @@ added. The remaining events are then applied one by one to the starting state:
 | field | start | values |
 |---|---|---|
 | `period` | `"P1"` | `"P1"`, `"P2"`, `"P3"`, `"OT"`, `"SHOOTOUT"` |
-| `safety` | `null` | `null` (not called yet), `"danger"`, `"safe"`. Danger comes from `danger`, and in regulation from `goal` and `delayed_penalty_on`; only `safe` takes it back |
+| `safety` | `null` | `null` (not called yet), `"danger"`, `"safe"`. Danger comes from `danger`, and in regulation from `goal` and `penalty_called`; only `safe` takes it back |
 | `score` | `{home: 0, away: 0}` | goals (shootout goals are separate) |
 | `possession` | `null` | `null`, `"home"`, `"away"` (OT) |
-| `delayedPenalty` | both `false` | per team |
+| `penalties` | `[]` | one record per `penalty_called`, oldest first: `{id, team, calledSeq, delayed, outcome}`. `delayed` = the arm is up (until `delayed_penalty_ended`); `outcome` = `null` until a length is picked |
 | `potentialReview` | `false` | |
 | `puckLive` | `false` | |
 | `goaliePulled` | both `false` | per team |
@@ -260,6 +266,32 @@ added. The remaining events are then applied one by one to the starting state:
 | `{"type": "caller_status", "connected": true, "at": 1765213456000}` | traders | when the game goes from no caller to a caller connected, or back |
 
 Only one caller per game is expected. Two phones on the same game could each send a different event with the same seq.
+
+### Prompts (inbound messages)
+
+A prompt is a question sent **to** the caller about one thing in the game ("confirm the 2nd penalty is on BUF, not
+OTT"). The trader page sends them for now, standing in for the selection service. Full shape and rules:
+`docs/caller-spec.md` 6.5. **Any trader login can make text appear on the caller's phone.**
+
+- `POST /trader/prompt?game=&home=&away=` (trader login, JSON): `{"type": "prompt", "prompt": {about, field, theirs,
+  mine, text, context}}` or `{"type": "prompt_withdrawn", "promptRef"}`. The server (`inbound.go`) checks shape and
+  size, sets `id`, `from`, `receivedAt` and `afterSeq` (the highest caller seq in the log), appends
+  `{"inbound": {...}}` to the log, fsyncs, and sends `{"type": "inbound", "inbound": {...}}` to the caller and traders.
+- Inbound messages are **not** caller events: no seq, never undone, and they never touch the safety state or Ubiq.
+- `history` carries `inbound` (all of them, also on a resume with `afterSeq`) and `seen` (prompt id → when the phone
+  showed it), so a caller that was offline, reloads, or connects after a server restart gets every prompt. Without a
+  WebSocket the phone polls `GET /caller/history` every 5 s for them.
+- `prompt.context` is the **sender's** view of the game when the prompt was made (period, score, open penalties, which
+  record is meant). It may differ from the caller's state; the card shows it and says what changed since.
+- The phone replays `Rules.applyEvents(events, inbound)`: each inbound message is applied after the event its
+  `afterSeq` names. The result has `prompts` beside `state` (the snapshot in every event is unchanged).
+- The caller answers with a normal event, `prompt_answer {ref, answer: "keep_mine" | "accept_theirs"}`.
+  `accept_theirs` applies the correction where the rules can (move or remove a goal, a penalty's team or length, add a
+  missing goal or penalty, remove an extra one, score, period). UNDO of the answer reopens the prompt.
+- The phone reports a shown prompt with `{"type": "inbound_seen", "ids": [...]}` (WebSocket, or `POST /caller/seen`);
+  the server logs `{"seen": {"id", "at"}}` and tells traders (`inbound_seen`), which is the trader page's "delivered".
+- The card sits in the last-action row above the buttons and never covers them; with several open it shows the oldest
+  and a count. `web/static/prompts.js` holds the wording for both pages.
 
 ### Delivery: two channels, ordered, no duplicates
 
@@ -285,7 +317,7 @@ A caller connecting with `afterSeq=N` (its highest acknowledged seq, sent only i
 - **Schedule** (`/caller/` and `/trader/`): today's games + the demo game; each links to `game.html?game=<id>&home=<HOME>&away=<AWAY>`.
 - **Caller game page** (`/caller/game.html`): the tapping screen. Events and the highest acknowledged seq are kept in `localStorage`
   (`events:<game>`, `ackedSeq:<game>`), so taps survive a reload and are sent when the signal comes back. The layout depends on the
-  period: regulation (DANGER / SAFE, delayed penalty ×2, goal ×2, review, puck, pulled goalie, undo), OT (possession ×2 instead of
+  period: regulation (DANGER / SAFE, penalty ×2 with a chip per delayed penalty, goal ×2, review, puck, pulled goalie, undo), OT (possession ×2 instead of
   DANGER / SAFE), shootout (shooter ×2, SHOT START, YES / NO, undo). A service worker serves the page from cache first, so it opens
   instantly on bad arena signal.
 - **Trader game page** (`/trader/game.html`): current state + event log with phone, server and trader times and the delay.

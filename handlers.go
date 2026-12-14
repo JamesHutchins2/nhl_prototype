@@ -93,6 +93,12 @@ func (s *server) handleWebSocket(isCaller bool) http.HandlerFunc {
 			if !isCaller {
 				continue
 			}
+			if ids, ok := parseSeenReport(message); ok { // the phone has shown these prompts
+				if err := g.markSeen(ids); err != nil {
+					log.Printf("game %s: write: %v", id, err)
+				}
+				continue
+			}
 			event, err := parseEvent(message)
 			if err != nil {
 				continue // malformed: no ack

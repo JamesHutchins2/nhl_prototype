@@ -23,7 +23,7 @@
     <div class="score">0</div>
     <div class="highlight-caption"></div>
     <div class="shootout-goals"></div>
-    <div class="badge delayed-penalty-badge" hidden>Delayed penalty</div>
+    <div class="badge penalty-badge" hidden></div>
     <div class="badge goalie-pulled-badge" hidden>Goalie pulled</div>
   </div>
   <div class="middle">
@@ -38,7 +38,7 @@
     <div class="score">0</div>
     <div class="highlight-caption"></div>
     <div class="shootout-goals"></div>
-    <div class="badge delayed-penalty-badge" hidden>Delayed penalty</div>
+    <div class="badge penalty-badge" hidden></div>
     <div class="badge goalie-pulled-badge" hidden>Goalie pulled</div>
   </div>
 </section>
@@ -47,6 +47,25 @@
   <div class="caption">Last event</div>
   <div class="label" id="last-event-label">No events yet</div>
   <div class="time" id="last-event-time"></div>
+</section>
+
+<!-- Prompts: questions sent to the caller. For now this page sends them; later the selection service will.
+     "Ask caller" on a goal or penalty row below opens the form for that event. -->
+<section class="prompts" id="prompts">
+  <div class="prompts-head">
+    <span class="caption">Prompts to caller <span id="prompt-count"></span></span>
+    <button id="ask-general">Ask about something the caller has not entered</button>
+  </div>
+  <div class="ask-form" id="ask-form" hidden>
+    <span class="ask-title" id="ask-title"></span>
+    <select id="ask-claim" aria-label="What to ask"></select>
+    <select id="ask-length" aria-label="Penalty length"></select>
+    <input id="ask-text" type="text" maxlength="280" placeholder="Note for the caller (optional)">
+    <button id="ask-send">Send to caller</button>
+    <button id="ask-cancel">Cancel</button>
+    <span class="ask-error" id="ask-error"></span>
+  </div>
+  <div class="prompt-list" id="prompt-list"></div>
 </section>
 
 <section class="event-log" id="event-log">
@@ -60,6 +79,7 @@
 
 <script src="/static/rules.js"></script>
 <script src="/static/pages.js"></script>
+<script src="/static/prompts.js"></script>
 <script src="/static/trader.js"></script>
 <script src="/static/tour.js"></script>
 </body>

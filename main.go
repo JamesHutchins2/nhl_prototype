@@ -66,10 +66,12 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /caller/ws", callerOnly(s.handleWebSocket(true)))
 	mux.Handle("POST /caller/event", callerOnly(http.HandlerFunc(s.handleEventPost)))
 	mux.Handle("GET /caller/history", callerOnly(http.HandlerFunc(s.handleHistory)))
+	mux.Handle("POST /caller/seen", callerOnly(http.HandlerFunc(s.handleSeenPost)))
 	mux.Handle("GET /caller/schedule", callerOnly(http.HandlerFunc(s.handleSchedule)))
 	mux.Handle("GET /trader/", traderOnly(staticFiles("trader")))
 	mux.Handle("GET /trader/schedule", traderOnly(http.HandlerFunc(s.handleSchedule)))
 	mux.Handle("GET /trader/ws", traderOnly(s.handleWebSocket(false)))
+	mux.Handle("POST /trader/prompt", traderOnly(http.HandlerFunc(s.handlePromptPost)))
 	mux.Handle("GET /trader/logs/{$}", traderOnly(http.HandlerFunc(s.handleLogList)))
 	mux.Handle("GET /trader/logs/{file}", traderOnly(http.HandlerFunc(s.handleLogFile)))
 	return mux

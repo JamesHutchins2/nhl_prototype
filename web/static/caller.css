@@ -19,7 +19,7 @@ body.caller > * { grid-column: 1; min-width: 0; }
 .caller button { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; line-height: 1; }
 
 /* ---------- header ---------- */
-.header { grid-row: 1; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; gap: 8px; align-items: center; min-height: 28px; }
+.header { grid-row: 1; display: grid; grid-template-columns: auto minmax(0, 1fr) repeat(4, auto); gap: 8px; align-items: center; min-height: 28px; }
 .back { font-size: 14px; font-weight: 700; color: var(--text-dim); text-decoration: none; padding: 4px 8px 4px 0; justify-self: start; }
 .game-title { font-size: 19px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; text-align: center;
               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -74,11 +74,19 @@ body.caller > * { grid-column: 1; min-width: 0; }
 .team-card .score { font-size: clamp(40px, 12vw, 60px); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
 .team-card .caption { font-size: 12px; letter-spacing: .14em; min-height: 12px; }
 
-/* ---------- delayed penalty: filled amber while on; the state line says OFF / ACTIVE ---------- */
-.delayed-penalty-button small { color: var(--warning); }
+/* ---------- delayed penalties: the button is filled amber while one of the team's arms is up ---------- */
+.penalty-team { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 6px; min-height: 0; }
+.penalty-button small { color: var(--warning); }
 .board .state-line { font-size: 12px; opacity: .6; }
-.delayed-penalty-button.active { background: var(--warning); color: var(--warning-ink); border-color: var(--warning); }
-.delayed-penalty-button.active small { color: inherit; opacity: 1; }
+.penalty-button.active { background: var(--warning); color: var(--warning-ink); border-color: var(--warning); }
+.penalty-button.active small { color: inherit; opacity: 1; }
+/* One chip per delayed call still needing the caller: filled while the arm is up, outlined while only the length is
+   missing. Scrolls sideways when many. */
+.penalty-chips { display: flex; gap: 6px; min-height: 34px; overflow-x: auto; scrollbar-width: none; }
+.board .penalty-chip { flex: none; height: 34px; padding: 0 9px; font-size: 13px; font-weight: 700; letter-spacing: .06em;
+                       white-space: nowrap; color: var(--warning); background: var(--background);
+                       border: 1.5px solid var(--warning); border-radius: var(--radius); }
+.board .penalty-chip.delayed { background: var(--warning); color: var(--warning-ink); }
 
 /* ---------- goal ---------- */
 .goal-team { display: flex; align-items: center; gap: 12px; }
@@ -132,18 +140,36 @@ body.caller > * { grid-column: 1; min-width: 0; }
 .flash.play { animation: flash 220ms ease-out forwards; }
 @keyframes flash { 0% { opacity: 1; } 100% { opacity: 0; } }
 
-/* ---------- penalty-length popup: above the game screen, below the flash ---------- */
+/* ---------- one delayed penalty's sheet (ARM DOWN and length): above the game screen, below the flash ---------- */
 .penalty-popup { position: fixed; inset: 0; z-index: 8; background: rgba(0, 0, 0, .7); display: flex; align-items: center; justify-content: center;
                  padding: max(env(safe-area-inset-top), 12px) 16px max(env(safe-area-inset-bottom), 12px); }
 .penalty-box { width: 100%; max-width: 420px; display: grid; gap: 14px; padding: 18px; background: var(--background);
                border: 2px solid var(--warning); border-radius: var(--radius); }
 .penalty-title { text-align: center; font-size: 18px; font-weight: 700; letter-spacing: .1em; color: var(--warning); }
-.penalty-lengths { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-.penalty-lengths button { height: clamp(96px, 28vw, 140px); gap: 6px; }
-.penalty-lengths .label { font-size: clamp(48px, 15vw, 64px); }
+.penalty-end-button { height: 72px; gap: 4px; color: var(--warning-ink); background: var(--warning); border-color: var(--warning); }
+.penalty-end-button .label { font-size: 28px; letter-spacing: .1em; }
+.penalty-end-button small { font-size: 12px; font-weight: 600; letter-spacing: .1em; }
+.penalty-lengths { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.penalty-lengths button { height: clamp(88px, 24vw, 120px); gap: 6px; }
+.penalty-lengths .label { font-size: clamp(36px, 11vw, 52px); }
+.penalty-lengths button.active { background: var(--warning); color: var(--warning-ink); border-color: var(--warning); }
 .penalty-lengths small { font-size: 13px; font-weight: 600; letter-spacing: .1em; }
-.penalty-cancel-button { height: 56px; }
-.penalty-cancel-button .label { font-size: 20px; letter-spacing: .12em; color: var(--text-dim); }
+.penalty-cancel-button { height: 72px; gap: 4px; }
+.penalty-cancel-button .label { font-size: 24px; letter-spacing: .12em; }
+.penalty-cancel-button small { font-size: 11px; font-weight: 600; letter-spacing: .1em; color: var(--text-dim); }
+
+/* ---------- the menu (header button and its sheet) and the rows of what it opened (challenge, penalty shot) ---------- */
+.header .menu-button { font-size: 20px; color: var(--text); background: var(--background); border: 1.5px solid var(--line);
+                       border-radius: var(--radius); padding: 0 10px; min-height: 32px; min-width: 40px; }
+.menu-view { display: grid; gap: 14px; }
+.menu-view > button, .menu-view .pair button { min-height: 72px; gap: 6px; }
+.menu-view .label, .menu-view .team-name { font-size: 22px; letter-spacing: .08em; }
+.menu-view small { font-size: 12px; font-weight: 600; letter-spacing: .1em; color: var(--text-dim); }
+.pending-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; align-items: stretch; height: 56px;
+               padding: 4px; border: 2px solid var(--warning); border-radius: var(--radius); }
+.pending-row .pending-label { align-self: center; text-align: center; font-size: 12px; font-weight: 700; letter-spacing: .06em; color: var(--warning); }
+.board .pending-row .label { font-size: 15px; letter-spacing: .06em; }
+.pending-row button.active { background: var(--warning); color: var(--warning-ink); border-color: var(--warning); }
 
 /* ---------- sides screen: same frame as the game screen (header, line, cards, bottom bar the size of UNDO) ---------- */
 .sides-screen { position: fixed; inset: 0; z-index: 5; background: var(--background); display: grid; gap: 12px;
@@ -160,3 +186,19 @@ body.caller > * { grid-column: 1; min-width: 0; }
 .sides-buttons { grid-row: 4; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; min-height: 0; }
 .sides-buttons .label { font-size: 24px; letter-spacing: .12em; }
 .sides-buttons .confirm-button { background: var(--selected-background); color: var(--selected-text); border-color: var(--selected-background); }
+
+/* ---------- prompt cards: questions from a trader or the model. In the last-action row, so the buttons below stay
+   whole and tappable; the board gives up the height. ---------- */
+.prompt-stack { grid-row: 2; margin-top: -6px; min-height: 0; }
+.prompt-card { display: grid; gap: 5px; padding: 8px 10px 10px; border: 2px solid var(--warning); border-radius: var(--radius);
+               background: var(--panel); animation: prompt-in 600ms ease-out; }
+@keyframes prompt-in { 0% { background: var(--warning); } 100% { background: var(--panel); } }
+.prompt-context { font-size: 12px; font-weight: 600; letter-spacing: .04em; color: var(--text-dim); }
+.prompt-since { font-size: 12px; font-weight: 700; letter-spacing: .04em; color: var(--bad); }
+.prompt-question { font-size: 17px; font-weight: 700; line-height: 1.2; color: var(--warning); }
+.prompt-text, .prompt-status { font-size: 14px; line-height: 1.2; }
+.prompt-status { color: var(--text-dim); }
+.prompt-buttons { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px; margin-top: 3px; }
+.caller .prompt-buttons button { height: 52px; font-size: 20px; font-weight: 700; letter-spacing: .08em; }
+.caller .prompt-accept { background: var(--warning); color: var(--warning-ink); border-color: var(--warning); }
+.prompt-more { font-size: 11px; font-weight: 700; letter-spacing: .1em; color: var(--text-dim); text-align: center; }

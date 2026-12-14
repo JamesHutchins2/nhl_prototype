@@ -12,20 +12,24 @@
   const teamNames = { home: params.home, away: params.away };
   const EVENTS_KEY = 'events:' + params.game;      // localStorage: every event of this game
   const ACKED_SEQ_KEY = 'ackedSeq:' + params.game; // localStorage: highest seq the server has acknowledged
+  const INBOUND_KEY = 'inbound:' + params.game;    // localStorage: the inbound messages of this game (prompts)
   const DOUBLE_TAP_GUARD_MS = 200;
   const $ = (id) => document.getElementById(id);
 
   // ---------- page state ----------
   let events = loadEvents();                     // every event of the game, oldest first (undone ones included)
   let ackedSeq = Number(localStorage.getItem(ACKED_SEQ_KEY)) || 0;
-  let game = Rules.applyEvents(events);          // { standing, state }
+  let inbound = loadInbound();                   // every inbound message (prompts, withdrawals) the server has sent
+  let game = Rules.applyEvents(events, inbound); // { standing, state, prompts }
   let lastTapTime = -Infinity;
 
   // Screen-only state (never sent).
   let sidesChoiceLeft = Rules.AWAY;  // sides screen: team shown on the left, sent only on CONFIRM
   let sidesScreenShown = false;
-  let penaltyPopupTeam = null;       // the penalty-length popup is open for this team
+  let penaltySheetRef = null;        // the sheet (ARM DOWN, length) is open for this penalty id
   let goalieBarOpen = false;         // the pulled-goalie bar is open into its two team buttons
+  let menuView = null;               // the menu sheet: null (closed) | 'items' | 'challenge' | 'shot'
+  let challengeTargetIndex = 0;      // menu, challenge: which of challengeTargets() it is about
 
   // Demo tour (tour.js): while it runs the screen shows a scripted game; the real events wait here.
   let realEventsDuringTour = null;
@@ -39,6 +43,19 @@
     } catch (_) {
       return [];
     }
+  }
+
+  // Inbound messages are kept on the phone too, so open prompts survive a reload with no signal.
+  function loadInbound() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(INBOUND_KEY));
+      return Array.isArray(saved) ? saved : [];
+    } catch (_) {
+      return [];
+    }
+  }
+  function saveInbound() {
+    try { localStorage.setItem(INBOUND_KEY, JSON.stringify(inbound)); } catch (_) {}
   }
 
   function saveEvents() {
@@ -71,11 +88,9 @@
       case 'safe': return { type: EVENT.SAFE };
       case 'possession': return { type: EVENT.POSSESSION, team };
       case 'goal': return { type: EVENT.GOAL, team };
-      case 'delayed-penalty':
-        // Ending a delayed penalty opens the penalty-length popup first (see the click handler).
-        return { type: state.delayedPenalty[team] ? EVENT.DELAYED_PENALTY_OFF : EVENT.DELAYED_PENALTY_ON, team };
-      case 'penalty-length':
-        return { type: EVENT.DELAYED_PENALTY_OFF, team: penaltyPopupTeam, minutes: Number(button.dataset.minutes) };
+      case 'penalty': return { type: EVENT.PENALTY_CALLED, team, ref: 'p' + (lastSeq() + 1) }; // a new penalty every tap
+      case 'penalty-end': return { type: EVENT.DELAYED_PENALTY_ENDED, ref: penaltySheetRef };
+      case 'penalty-outcome': return { type: EVENT.PENALTY_OUTCOME, ref: penaltySheetRef, outcome: button.dataset.outcome };
       case 'review': return { type: state.potentialReview ? EVENT.REVIEW_OFF : EVENT.REVIEW_ON };
       case 'puck': return { type: state.puckLive ? EVENT.PUCK_DEAD : EVENT.PUCK_LIVE };
       case 'goalie': return { type: state.goaliePulled[team] ? EVENT.GOALIE_BACK : EVENT.GOALIE_PULLED, team };
@@ -84,6 +99,23 @@
       case 'shootout-goal': return { type: EVENT.SHOOTOUT_GOAL };
       case 'shootout-miss': return { type: EVENT.SHOOTOUT_MISS };
       case 'undo': return { type: EVENT.UNDO };
+      // ---- the menu: coach's challenge and penalty shot ----
+      case 'challenge': {
+        const target = challengeTargets()[challengeTargetIndex] || { kind: 'none' };
+        const event = { type: EVENT.REVIEW_OPENED, team, ref: 'r' + (lastSeq() + 1), targetKind: target.kind };
+        if (target.ref) event.targetRef = target.ref;
+        return event;
+      }
+      case 'review-stands':
+      case 'review-overturned': {
+        const review = openChallenge();
+        return { type: EVENT.REVIEW_RESULT, ref: review && review.id, result: button.dataset.action === 'review-stands' ? 'stands' : 'overturned' };
+      }
+      case 'shot-awarded': return { type: EVENT.PENALTY_SHOT_AWARDED, team, ref: 's' + (lastSeq() + 1) };
+      case 'shot-start': return { type: EVENT.PENALTY_SHOT_STARTED, ref: (Rules.activeShot(state) || {}).id };
+      case 'shot-goal':
+      case 'shot-miss':
+        return { type: EVENT.PENALTY_SHOT_RESULT, ref: (Rules.activeShot(state) || {}).id, scored: button.dataset.action === 'shot-goal' };
       default: return { type: '' };
     }
   }
@@ -100,10 +132,14 @@
     if (event.type === EVENT.UNDO) event.undoes = newestStandingEvent().seq;
     event.tappedAt = Date.now();
 
-    penaltyPopupTeam = null; // a length was picked: the popup closes
+    // A choice in a penalty's sheet closes it. A new penalty opens its sheet at once, so the length can be picked
+    // straight away; LATER or a tap outside the box puts it off (the chip stays), and nothing waits for it.
+    penaltySheetRef = event.type === EVENT.PENALTY_CALLED ? event.ref : null;
     goalieBarOpen = false;   // any tap closes the pulled-goalie bar
+    menuView = null;         // and the menu
     events.push(event);
-    game = Rules.applyEvents(events);
+    game = Rules.applyEvents(events, inbound);
+    if (game.safetySet) event.safetySet = true; // this event set level 1 (danger / safe): the server sends it to Ubiq
     event.state = JSON.parse(JSON.stringify(game.state)); // a copy: the state after this event
     saveEvents();
     render();
@@ -112,21 +148,99 @@
   }
 
   document.addEventListener('click', (click) => {
+    const chip = click.target.closest('button[data-penalty-ref]');
+    if (chip) { openPenaltySheet(chip.dataset.penaltyRef); return; }
     const button = click.target.closest('button[data-action]');
     if (!button || button.disabled) return;
-    const event = eventForButton(button);
-    if (event.type === EVENT.DELAYED_PENALTY_OFF && !event.minutes) openPenaltyPopup(event.team);
-    else tap(event);
+    if (button.dataset.action === 'challenge' && game.state.potentialReview) {
+      // POTENTIAL REVIEW is on and it turns out to be a challenge: one review at a time, so the toggle goes off first.
+      tap({ type: EVENT.REVIEW_OFF });
+      lastTapTime = -Infinity; // the second event of the same tap is not a double tap
+    }
+    tap(eventForButton(button));
   });
 
-  // ---------- penalty-length popup ----------
-  function openPenaltyPopup(team) {
-    if (realEventsDuringTour || !game.state.delayedPenalty[team]) return;
-    penaltyPopupTeam = team;
-    lastTapTime = performance.now(); // a double tap on the penalty button must not also pick a length
+  // ---------- the menu (header ☰): rarer events, two taps away. Add an item: a button in #menu-items, a view, a case below ----------
+  // The coach's challenge still open, if any (POTENTIAL REVIEW is a review too, but has no team and its own toggle).
+  function openChallenge() {
+    const review = Rules.openReview(game.state);
+    return review && review.challengeBy ? review : null;
+  }
+  // What a challenge can be about: the newest goals and penalties still in force, newest first, then nothing entered.
+  function challengeTargets() {
+    const state = game.state;
+    const targets = [];
+    for (const goal of state.goals) if (!goal.overturned) targets.push({ seq: goal.seq, kind: 'goal', ref: goal.id, label: 'GOAL ' + teamNames[goal.team] });
+    for (const penalty of state.penalties) {
+      if (penalty.outcome !== 'rescinded') targets.push({ seq: penalty.calledSeq, kind: 'penalty', ref: penalty.id, label: 'PENALTY ' + teamNames[penalty.team] });
+    }
+    targets.sort((a, b) => b.seq - a.seq);
+    return targets.slice(0, 4).concat([{ kind: 'none', ref: null, label: 'NOTHING ENTERED' }]);
+  }
+  function openMenu(view) {
+    if (realEventsDuringTour) return;
+    menuView = view;
+    challengeTargetIndex = 0;
+    lastTapTime = performance.now(); // a double tap must not also hit the button that appears under the finger
     render();
   }
-  $('penalty-cancel-button').addEventListener('click', () => { penaltyPopupTeam = null; render(); });
+  const closeMenu = () => { menuView = null; render(); };
+  $('menu-button').addEventListener('click', () => openMenu('items'));
+  $('menu-challenge-button').addEventListener('click', () => openMenu('challenge'));
+  $('menu-shot-button').addEventListener('click', () => openMenu('shot'));
+  $('menu-close-button').addEventListener('click', closeMenu);
+  $('menu-popup').addEventListener('click', (click) => {
+    if (click.target === click.currentTarget && performance.now() - lastTapTime >= DOUBLE_TAP_GUARD_MS) closeMenu();
+  });
+  $('challenge-target-button').addEventListener('click', () => {
+    challengeTargetIndex = (challengeTargetIndex + 1) % challengeTargets().length;
+    render();
+  });
+
+  function renderMenu() {
+    const state = game.state;
+    const regulation = Rules.isRegulation(state.period);
+    const challenge = openChallenge();
+    const shot = Rules.activeShot(state);
+    if (Rules.isShootout(state.period)) menuView = null;
+    $('menu-button').hidden = Rules.isShootout(state.period);
+    $('menu-popup').hidden = !menuView;
+    $('menu-items').hidden = menuView !== 'items';
+    $('menu-challenge').hidden = menuView !== 'challenge';
+    $('menu-shot').hidden = menuView !== 'shot';
+    $('menu-challenge-button').disabled = !regulation || !!challenge;
+    setText('menu-challenge-hint', challenge ? 'ONE IS OPEN' : regulation ? 'PICK THE TEAM' : 'REGULATION ONLY');
+    $('menu-shot-button').disabled = !!shot;
+    setText('menu-shot-hint', shot ? 'ONE IS OPEN' : 'PICK THE TEAM');
+    const targets = challengeTargets();
+    if (challengeTargetIndex >= targets.length) challengeTargetIndex = 0;
+    setText('challenge-target', targets[challengeTargetIndex].label);
+    setText('challenge-target-hint', targets.length > 1 ? 'TAP TO CHANGE' : '');
+
+    // While a challenge or a penalty shot is open its result is one tap away, in a row at the foot of the board.
+    $('pending-review').hidden = !challenge;
+    if (challenge) {
+      setText('pending-review-label', 'CHALLENGE ' + teamNames[challenge.challengeBy] + ' · ' + Rules.reviewTargetLabel(state, challenge, teamNames));
+    }
+    $('pending-shot').hidden = !shot;
+    if (shot) setText('pending-shot-label', 'PENALTY SHOT ' + teamNames[shot.team]);
+    setActive('shot-start-pending', !!shot && shot.stage === 'in_progress');
+  }
+
+  // ---------- one delayed penalty's sheet: ARM DOWN and its length, both optional ----------
+  function openPenaltySheet(ref) {
+    if (realEventsDuringTour || !Rules.findPenalty(game.state, ref)) return;
+    penaltySheetRef = ref;
+    lastTapTime = performance.now(); // a double tap on the chip must not also hit a button that appears under it
+    render();
+  }
+  const closePenaltySheet = () => { penaltySheetRef = null; render(); };
+  $('penalty-cancel-button').addEventListener('click', closePenaltySheet);
+  // A tap on the dimmed screen around the box also puts the sheet off, except straight after it opened
+  // (a double tap on PENALTY must not close it again).
+  $('penalty-popup').addEventListener('click', (click) => {
+    if (click.target === click.currentTarget && performance.now() - lastTapTime >= DOUBLE_TAP_GUARD_MS) closePenaltySheet();
+  });
 
   // ---------- pulled-goalie bar ----------
   $('goalie-open-button').addEventListener('click', () => {
@@ -207,10 +321,7 @@
       setText('shooter-caption-' + team, isShooter ? 'SHOOTING' : '');
       setText('shootout-goals-' + team, state.shootout.goals[team]);
 
-      const penaltyOn = state.delayedPenalty[team];
-      setActive('delayed-penalty-' + team, penaltyOn);
-      setText('delayed-penalty-label-' + team, 'DELAYED PEN ON ' + teamNames[team]);
-      setText('delayed-penalty-state-' + team, penaltyOn ? 'ACTIVE · TAP TO END' : 'OFF');
+      renderPenalties(team);
 
       setActive('goalie-' + team, state.goaliePulled[team]);
       setText('goalie-state-' + team, state.goaliePulled[team] ? 'PULLED' : 'TAP TO PULL');
@@ -239,17 +350,63 @@
     setActive('goalie-open-button', pulledTeams.length > 0);
     setText('goalie-pulled-teams', pulledTeams.map((team) => teamNames[team] + ' PULLED').join(' · '));
 
-    if (penaltyPopupTeam && !state.delayedPenalty[penaltyPopupTeam]) penaltyPopupTeam = null; // ended meanwhile (undo, history)
-    $('penalty-popup').hidden = !penaltyPopupTeam;
-    if (penaltyPopupTeam) setText('penalty-team', teamNames[penaltyPopupTeam]);
+    renderPenaltySheet();
+    renderMenu();
+    renderPrompts();
 
     periodSelect.value = state.period;
     setText('undo-target', describe(newestStandingEvent()));
     for (const button of actionButtons) button.disabled = !Rules.isAllowed(eventForButton(button), game);
+    if (state.potentialReview && Rules.isRegulation(state.period)) { // a challenge may replace POTENTIAL REVIEW (see the click handler)
+      for (const button of document.querySelectorAll('[data-action="challenge"]')) button.disabled = false;
+    }
 
     const lastEvent = events[events.length - 1];
     setText('last-action', lastEvent ? 'LAST: ' + describe(lastEvent) + ' · ' + Pages.formatTime(lastEvent.tappedAt) : 'NO ACTIONS YET');
     renderConnectionStatus();
+  }
+
+  // A team's PENALTY button (lit while any of its penalties has the arm up) and its chips, oldest first.
+  // A chip shows while its delayed call still needs the caller: the arm is up, or the length is not known yet.
+  // Once the arm is down and the length is set it drops off (UNDO brings it back).
+  function renderPenalties(team) {
+    const state = game.state;
+    const penalties = state.penalties.filter((penalty) => penalty.team === team);
+    const armUp = penalties.filter((penalty) => penalty.delayed).length;
+    setActive('penalty-' + team, armUp > 0);
+    setText('penalty-state-' + team, armUp ? armUp + ' ARM UP' : 'TAP TO ADD');
+    const chips = penalties.filter((penalty) => penalty.delayed || !penalty.outcome)
+      .map((penalty) => {
+        const chip = document.createElement('button');
+        chip.className = 'penalty-chip' + (penalty.delayed ? ' delayed' : '');
+        chip.dataset.penaltyRef = penalty.id;
+        chip.textContent = chipLabel(penalty);
+        return chip;
+      });
+    $('penalty-chips-' + team).replaceChildren(...chips);
+  }
+
+  // A chip's text, short enough for three side by side: "UP · ?" / "UP · 2" while the arm is up (the chip is filled),
+  // then just the length still missing: "? MIN".
+  const CHIP_LENGTHS = { minor: '2', double_minor: '4', major: '5', no_penalty: 'NO PEN' };
+  function chipLabel(penalty) {
+    const length = penalty.outcome ? CHIP_LENGTHS[penalty.outcome] || Rules.OUTCOME_LABELS[penalty.outcome] : '?';
+    return penalty.delayed ? 'UP · ' + length : length + ' MIN';
+  }
+
+  // The open penalty sheet. It closes by itself when its penalty is gone (undo, a new history) or in the shootout.
+  function renderPenaltySheet() {
+    const state = game.state;
+    const penalty = penaltySheetRef && !Rules.isShootout(state.period) ? Rules.findPenalty(state, penaltySheetRef) : null;
+    if (!penalty) penaltySheetRef = null;
+    $('penalty-popup').hidden = !penalty;
+    if (!penalty) return;
+    setText('penalty-team', teamNames[penalty.team]);
+    setText('penalty-status', Rules.penaltyLabel(penalty));
+    $('penalty-end-button').hidden = !penalty.delayed;
+    for (const button of document.querySelectorAll('[data-action="penalty-outcome"]')) {
+      button.classList.toggle('active', button.dataset.outcome === penalty.outcome);
+    }
   }
 
   // The sides screen shows before the first event of a game, and again when UNDO takes the sides back.
@@ -277,18 +434,21 @@
 
   // Full-screen flash of what was just tapped, coloured by kind.
   const FLASH_GOOD = [EVENT.GOAL, EVENT.SHOOTOUT_GOAL, EVENT.SAFE];
-  const FLASH_WARNING = [EVENT.DELAYED_PENALTY_ON, EVENT.REVIEW_ON, EVENT.GOALIE_PULLED];
+  const FLASH_WARNING = [EVENT.PENALTY_CALLED, EVENT.REVIEW_ON, EVENT.GOALIE_PULLED];
   const FLASH_BAD = [EVENT.DANGER, EVENT.SHOOTOUT_MISS, EVENT.UNDO];
   function flash(event) {
     const kind = FLASH_GOOD.includes(event.type) ? 'good'
       : FLASH_WARNING.includes(event.type) ? 'warning'
       : FLASH_BAD.includes(event.type) ? 'bad' : '';
+    flashText(describe(event), kind, 15);
+  }
+  function flashText(text, kind, vibration) {
     const element = $('flash');
-    element.textContent = describe(event);
+    element.textContent = text;
     element.className = 'flash ' + kind;
     void element.offsetWidth; // restart the animation
     element.classList.add('play');
-    if (navigator.vibrate) navigator.vibrate(15);
+    if (navigator.vibrate) navigator.vibrate(vibration);
   }
 
   // ---------- delivery: WebSocket + HTTP POST ----------
@@ -331,6 +491,7 @@
       try { message = JSON.parse(incoming.data); } catch (_) { return; }
       if (message.type === 'ack') onAcknowledged(message.seq);
       else if (message.type === 'history') { webSocketReady = true; onHistory(message); }
+      else if (message.type === 'inbound') onInbound(message.inbound);
     };
     socket.onerror = () => { try { socket.close(); } catch (_) {} };
     socket.onclose = () => {
@@ -355,11 +516,85 @@
     events = events.filter((event) => event.seq <= resumedAfter)
       .concat(serverEvents, events.filter((event) => event.seq > ackedSeq))
       .sort((a, b) => a.seq - b.seq);
-    game = Rules.applyEvents(events);
+    if (Array.isArray(message.inbound)) { // the server's list is complete: it replaces ours
+      inbound = message.inbound;
+      saveInbound();
+      promptsSeenByServer = new Set(Object.keys(message.seen || {}));
+    }
+    game = Rules.applyEvents(events, inbound);
     saveEvents();
     render();
     for (const event of unacknowledgedEvents()) send(event);
   }
+
+  // ---------- prompts (inbound messages; rules.js "Prompts", prompts.js for the words) ----------
+  // One inbound message, live. A new prompt flashes and buzzes; it never takes the screen away from the buttons.
+  let promptsSeenByServer = new Set(); // prompt ids the server knows this phone has shown
+  function onInbound(message) {
+    if (!message || !message.id || inbound.some((each) => each.id === message.id)) return;
+    inbound.push(message);
+    saveInbound();
+    if (realEventsDuringTour) return; // shown when the tour ends
+    game = Rules.applyEvents(events, inbound);
+    render();
+    if (message.type === 'prompt') flashText('QUESTION', 'warning', [120, 80, 120]);
+  }
+
+  // The open prompts as cards between the header and the buttons: the oldest in full, the rest counted.
+  function renderPrompts() {
+    const open = realEventsDuringTour ? [] : game.prompts.filter((record) => record.status === 'open');
+    const stack = $('prompt-stack');
+    stack.hidden = open.length === 0;
+    $('last-action').hidden = open.length > 0; // the cards take its row
+    if (!open.length) { stack.replaceChildren(); return; }
+    const eventsBySeq = {};
+    for (const each of events) eventsBySeq[each.seq] = each;
+    const record = open[0];
+    const text = Prompts.cardText(record, game.state, teamNames, eventsBySeq);
+    const line = (className, content) => {
+      const element = document.createElement('div');
+      element.className = className;
+      element.textContent = content;
+      return element;
+    };
+    const card = document.createElement('div');
+    card.className = 'prompt-card';
+    card.dataset.promptId = record.id;
+    if (text.context) card.append(line('prompt-context', text.context));
+    if (text.since) card.append(line('prompt-since', text.since));
+    if (text.question) card.append(line('prompt-question', text.asker + ' asks: ' + text.question));
+    if (text.text) card.append(line(text.question ? 'prompt-text' : 'prompt-question', (text.question ? '' : text.asker + ': ') + text.text));
+    if (text.status) card.append(line('prompt-status', text.status));
+    const buttons = document.createElement('div');
+    buttons.className = 'prompt-buttons';
+    for (const each of text.buttons) {
+      const button = document.createElement('button');
+      button.className = each.answer === Rules.ANSWER.ACCEPT_THEIRS ? 'prompt-accept' : 'prompt-keep';
+      button.dataset.promptRef = record.id;
+      button.dataset.promptAnswer = each.answer;
+      button.textContent = each.label;
+      buttons.append(button);
+    }
+    card.append(buttons);
+    if (open.length > 1) card.append(line('prompt-more', '+' + (open.length - 1) + ' MORE QUESTION' + (open.length > 2 ? 'S' : '')));
+    stack.replaceChildren(card);
+    reportPromptsSeen(open.map((each) => each.id));
+  }
+
+  // Tell the server which prompts this phone has shown, so the trader sees "delivered". WebSocket, or HTTP without one.
+  function reportPromptsSeen(ids) {
+    const fresh = ids.filter((id) => !promptsSeenByServer.has(id));
+    if (!fresh.length || !synced) return;
+    const body = JSON.stringify({ type: 'inbound_seen', ids: fresh });
+    if (webSocketReady && webSocket && webSocket.readyState === WebSocket.OPEN) webSocket.send(body);
+    else fetch('/caller/seen?' + gameQuery, Pages.withTimeout(5000, { method: 'POST', body, referrerPolicy: 'no-referrer' })).catch(() => {});
+    for (const id of fresh) promptsSeenByServer.add(id); // a report that got lost is made again after the next history
+  }
+
+  document.addEventListener('click', (click) => {
+    const button = click.target.closest('button[data-prompt-answer]');
+    if (button) tap({ type: EVENT.PROMPT_ANSWER, ref: button.dataset.promptRef, answer: button.dataset.promptAnswer });
+  });
 
   // The server has every event up to and including `seq`.
   function onAcknowledged(seq) {
@@ -406,6 +641,15 @@
         .then((message) => { if (message && message.type === 'history' && !synced) onHistory(message); })
         .catch(() => {});
     }
+    // No WebSocket: prompts cannot be pushed, so ask for them every 5 s (only the inbound part of the answer is used).
+    if (synced && !webSocketReady && !realEventsDuringTour && now - lastHistoryRequestAt > 5000) {
+      lastHistoryRequestAt = now;
+      const options = Pages.withTimeout(5000, { cache: 'no-store', referrerPolicy: 'no-referrer' });
+      fetch('/caller/history?' + gameQuery + '&afterSeq=' + resumeAfterSeq(), options)
+        .then((response) => (response.ok ? response.json() : null))
+        .then((message) => { for (const each of (message && message.inbound) || []) onInbound(each); })
+        .catch(() => {});
+    }
     // HTTP resend: the oldest unacknowledged event, if not POSTed in the last 2 s (its acknowledgement then pulls the rest).
     const oldestWaiting = synced && realEvents().find((event) => event.seq > ackedSeq);
     if (oldestWaiting && now - (postedAt.get(oldestWaiting.seq) || 0) > 2000) post(oldestWaiting.seq, JSON.stringify(oldestWaiting));
@@ -441,7 +685,7 @@
         if (!realEventsDuringTour) return;
         events = realEventsDuringTour;
         realEventsDuringTour = null;
-        game = Rules.applyEvents(events);
+        game = Rules.applyEvents(events, inbound);
         render();
         if (historyHeldDuringTour) {
           const held = historyHeldDuringTour;

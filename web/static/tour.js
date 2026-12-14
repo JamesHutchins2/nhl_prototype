@@ -11,7 +11,8 @@
   const E = Rules.EVENT;
   const sidesConfirmed = { type: E.SIDES_CONFIRMED, leftTeam: 'away' };
   const danger = { type: E.DANGER };
-  const awayDelayedPenalty = { type: E.DELAYED_PENALTY_ON, team: 'away' };
+  const awayPenalty = { type: E.PENALTY_CALLED, team: 'away' };          // id p<seq>
+  const firstPenaltyEnded = { type: E.DELAYED_PENALTY_ENDED, ref: 'p3' };       // the penalty tapped third, after sides and danger
   const awayGoal = { type: E.GOAL, team: 'away' };
   const puckLive = { type: E.PUCK_LIVE };
   const homeGoaliePulled = { type: E.GOALIE_PULLED, team: 'home' };
@@ -40,9 +41,16 @@
         'and sent as soon as signal returns. Keep calling.' },
     { events: [sidesConfirmed], element: '#last-action', title: 'Last action', intro: 'Your last tap and its time.' },
     { events: [sidesConfirmed, danger], element: '#danger-safe-row', title: 'Danger / safe',
-      intro: '<b>DANGER</b> (red) or <b>SAFE</b> (green): the one in force is filled. A goal or a delayed penalty switches to DANGER by itself; only <b>SAFE</b> switches it back.' },
-    { events: [sidesConfirmed, danger, awayDelayedPenalty], element: '#delayed-penalty-row', title: 'Delayed penalty',
-      intro: 'Tap the team the delayed penalty is on as soon as the arm goes up. It stays lit (<b>ACTIVE</b>) until you tap it again to end it; then pick the penalty length (<b>2</b>, <b>4</b> or <b>5</b> min).' },
+      intro: '<b>DANGER</b> (red) or <b>SAFE</b> (green): the one in force is filled. A goal or a penalty switches to DANGER by itself; only <b>SAFE</b> switches it back.' },
+    { events: [sidesConfirmed, danger, awayPenalty], element: '#penalty-row', title: 'Penalty',
+      intro: 'Tap <b>PENALTY</b> on the team the arm goes up for. Every tap adds one more penalty, so two players on one call are two taps. ' +
+        'The length picker opens straight away: pick it if you know it, or tap <b>LATER</b> (or outside the box) and carry on. ' +
+        'Each penalty shows as a chip underneath. Nothing waits for a length.' },
+    { events: [sidesConfirmed, danger, awayPenalty, awayPenalty, firstPenaltyEnded], element: '#penalty-row',
+      title: 'Arm down and length',
+      intro: 'Tap a chip to open it. <b>ARM DOWN</b> when that delayed call is over. <b>PUCK DEAD</b> also brings down every arm whose length is set, and so does setting the length after PUCK DEAD. ' +
+        'Pick the length (<b>2</b>, <b>4</b>, <b>5</b> or <b>NO</b> penalty) whenever you know it, before or after ARM DOWN. ' +
+        'The chip goes once the arm is down and the length is set.' },
     { events: [sidesConfirmed, awayGoal], element: '#goal-row', title: 'Goal', intro: 'Tap the team that scored. The score is on the button.' },
     { events: [sidesConfirmed, puckLive], element: '#puck-button', title: 'Puck dead / live',
       intro: 'One button: tap it when play starts (<b>PUCK LIVE</b>, filled) and again at every whistle (<b>PUCK DEAD</b>). The game starts dead. It has nothing to do with DANGER / SAFE.' },
