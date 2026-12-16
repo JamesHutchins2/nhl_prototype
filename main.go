@@ -10,12 +10,14 @@ import (
 	"context"
 	"embed"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -32,6 +34,7 @@ type server struct {
 	dataDir        string
 	caller, trader account
 	pss            *account   // the price selection service (nhl_pss): reads the logs, posts prompts; nil = off
+	replays        *replayHub // recorded games played again (replay.go); nil = off
 	ubiq           ubiqClient // schedule source; an empty user means not configured
 
 	mu    sync.Mutex // guards games. Lock order: server.mu, then game.mu
@@ -75,13 +78,23 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /trader/prompt", traderOnly(s.handleInboundPost("trader")))
 	mux.Handle("GET /trader/logs/{$}", traderOnly(http.HandlerFunc(s.handleLogList)))
 	mux.Handle("GET /trader/logs/{file}", traderOnly(http.HandlerFunc(s.handleLogFile)))
-	// The price selection service's temporary bridge (until the RabbitMQ exchange of caller-spec 9 is built): it
-	// tails each game's log and posts its prompts, which are recorded as from "pss". Only with PSS_PASS set.
+	// The price selection service's link (until the RabbitMQ exchange of caller-spec 9 is built): it follows each
+	// game on a WebSocket (handlePssWebSocket) and posts its prompts, which are recorded as from "pss". Only with
+	// PSS_PASS set. /pss/logs is kept so an nhl_pss that still reads the logs works until it is redeployed.
 	if s.pss != nil {
 		pssOnly := s.pss.requireLogin
+		mux.Handle("GET /pss/ws", pssOnly(http.HandlerFunc(s.handlePssWebSocket)))
 		mux.Handle("GET /pss/logs/{$}", pssOnly(http.HandlerFunc(s.handleLogList)))
 		mux.Handle("GET /pss/logs/{file}", pssOnly(http.HandlerFunc(s.handleLogFile)))
 		mux.Handle("POST /pss/prompt", pssOnly(s.handleInboundPost("pss")))
+	}
+	// Replays (replay.go), only with REPLAY_PASS set.
+	if s.replays != nil {
+		mux.Handle("GET /replay/ws", s.replays.account.requireLogin(http.HandlerFunc(s.handleReplayRunner)))
+		mux.Handle("GET /caller/replays", callerOnly(http.HandlerFunc(s.handleReplayList)))
+		mux.Handle("POST /caller/replays", callerOnly(http.HandlerFunc(s.handleReplayCreate)))
+		mux.Handle("POST /caller/replay-control", callerOnly(http.HandlerFunc(s.handleReplayControl)))
+		mux.Handle("GET /trader/replays", traderOnly(http.HandlerFunc(s.handleReplayList)))
 	}
 	return mux
 }
@@ -111,6 +124,9 @@ func main() {
 		pss := newAccount("pss", envOr("PSS_USER", "pss"), password)
 		s.pss = &pss
 	}
+	if password := os.Getenv("REPLAY_PASS"); password != "" {
+		s.replays = newReplayHub(newAccount("replay", envOr("REPLAY_USER", "replay"), password))
+	}
 	configureUbiq(s)
 
 	httpServer := &http.Server{Addr: ":" + port, Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
@@ -134,13 +150,27 @@ func main() {
 }
 
 // configureUbiq sets up the schedule source and the live safety feed from the UBIQ_API_* variables.
+//
+// UBIQ_LIVE_SAFETY_ENABLED switches the live safety feed (safety events and keep-alives, POSTed to Ubiq): off unless
+// set to true (1, t, true, …). While off, no feed is set up, so nothing is ever POSTed to Ubiq; the schedule (a read)
+// still works with the credentials.
 func configureUbiq(s *server) {
+	liveSafetyEnabled, err := envBool("UBIQ_LIVE_SAFETY_ENABLED")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if !liveSafetyEnabled {
+		log.Print("Ubiq live safety disabled (UBIQ_LIVE_SAFETY_ENABLED is not true): no safety events or keep-alives are sent to Ubiq")
+	}
 	user, password := os.Getenv("UBIQ_API_USERNAME"), os.Getenv("UBIQ_API_PASSWORD")
 	if user == "" || password == "" {
 		log.Print("UBIQ_API_USERNAME / UBIQ_API_PASSWORD not set: the schedule pages will only offer the demo game, and the live safety feed is off")
 		return
 	}
 	s.ubiq.user, s.ubiq.password = user, password
+	if !liveSafetyEnabled {
+		return
+	}
 
 	liveSafety = newSafetyFeed(envOr("LIVE_SAFETY_URL", defaultLiveSafetyURL), user, password)
 	log.Printf("live safety feed: %s", liveSafety.url)
@@ -155,4 +185,18 @@ func configureUbiq(s *server) {
 		liveSafety.keepAliveEvery = every
 		log.Printf("live safety keep-alive: %s every %v while a caller is connected", liveSafety.keepAliveURL, every)
 	}
+}
+
+// envBool reads a true/false environment variable: unset or empty is false; otherwise it must parse as a bool
+// (strconv.ParseBool).
+func envBool(name string) (bool, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return false, nil
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s %q: want true or false (or unset, which is false)", name, value)
+	}
+	return enabled, nil
 }

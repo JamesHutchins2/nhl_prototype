@@ -20,6 +20,13 @@
   caller.js turns the action into an event, using the current state for the toggles.
   Team names / logos go into every element with data-team-name; team colours onto every element with data-team-colour.
 -->
+<!-- A replay of a recorded game (replay.js): above every screen but the popups, the sides screen included. Hidden otherwise. -->
+<div class="replay-bar" id="replay-bar" hidden>
+  <div><div class="replay-label">REPLAY</div><div class="replay-text" id="replay-text"></div></div>
+  <button id="replay-back" data-ms="-1000" aria-label="Replay clock back one second">&minus;1s</button>
+  <button id="replay-on" data-ms="1000" aria-label="Replay clock on one second">+1s</button>
+  <button id="replay-stop">STOP</button>
+</div>
 <header class="header" id="header">
   <a class="back" href="/caller/">&lsaquo; Games</a>
   <div class="game-title" id="game-title"></div>
@@ -203,6 +210,7 @@
 <script src="/static/teams.js"></script>
 <script src="/static/pages.js"></script>
 <script src="/static/prompts.js"></script>
+<script src="/static/replay.js"></script>
 <script src="/static/caller.js"></script>
 <script src="/static/tour.js"></script>
 </body>

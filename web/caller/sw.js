@@ -1,9 +1,9 @@
 // Caller service worker: serves the caller pages from the cache first and refreshes the cache in the background
 // (stale-while-revalidate), so the page opens instantly on bad arena signal.
-// Not cached: other sites (ESPN, team logos), live data (history, schedule), and anything that isn't a GET.
+// Not cached: other sites (ESPN, team logos), live data (history, schedule, replays), and anything that isn't a GET.
 'use strict';
-const CACHE_NAME = 'caller-v49'; // bump to drop every cached file on the next visit
-const LIVE_PATHS = ['/caller/history', '/caller/schedule'];
+const CACHE_NAME = 'caller-v54'; // bump to drop every cached file on the next visit
+const LIVE_PATHS = ['/caller/history', '/caller/schedule', '/caller/replays'];
 
 self.addEventListener('install', () => self.skipWaiting());
 

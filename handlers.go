@@ -116,6 +116,57 @@ func (s *server) handleWebSocket(isCaller bool) http.HandlerFunc {
 	}
 }
 
+// handlePssWebSocket serves GET /pss/ws?game=<id>&afterSeq=<n>: the price selection service follows one game. It gets
+// what a trader gets (the history, then each event, inbound message, seen report and caller status as it happens),
+// but only for a game whose log already exists (404 otherwise: it never creates one, and it does not know the teams;
+// the history's "game" names them), and its history resumes after afterSeq as a caller's does. It sends nothing.
+func (s *server) handlePssWebSocket(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("game")
+	if !validGameID.MatchString(id) {
+		http.Error(w, "bad game", http.StatusBadRequest)
+		return
+	}
+	if !s.hasLog(id) {
+		http.Error(w, "no log for this game yet", http.StatusNotFound)
+		return
+	}
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return // Accept has already answered
+	}
+	defer ws.CloseNow()
+	ws.SetReadLimit(maxMessageBytes)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	conn := &connection{outbox: make(chan []byte, outboxSize), close: cancel}
+	g, err := s.joinGame(id, "", "", conn, false, afterSeqParam(r)) // the log exists: its game line has the teams
+	if err != nil {
+		log.Printf("game %s: load: %v", id, err)
+		ws.Close(websocket.StatusInternalError, "log unavailable")
+		return
+	}
+	defer s.leaveGame(g, conn, false)
+	go writeMessages(ctx, cancel, ws, conn.outbox)
+	go keepPinging(ctx, cancel, ws, pingInterval, pingInterval)
+	for {
+		if _, _, err := ws.Read(ctx); err != nil {
+			return
+		}
+	}
+}
+
+// hasLog says whether the game is loaded or has a log file with its game line in it.
+func (s *server) hasLog(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.games[id] != nil {
+		return true
+	}
+	info, err := os.Stat(filepath.Join(s.dataDir, id+".jsonl"))
+	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
 // handleEventPost serves POST /caller/event, the second channel for caller events: the body is the same event JSON
 // sent on the WebSocket. 204 (no body) acknowledges it, 409 means an earlier seq is still missing.
 func (s *server) handleEventPost(w http.ResponseWriter, r *http.Request) {

@@ -34,6 +34,7 @@ game.go             one game: its log file, its connections, appending events
 handlers.go         HTTP + WebSocket handlers
 schedule.go         today's games from the Ubiq API
 livesafety.go       live safety feed + keep-alive to Ubiq
+replay.go           replays: the replay runner's socket, the list of recorded games, starting and controlling a run
 *_test.go           tests (go test ./...)
 scripts/convert_logs/   one-off tool: converts logs written by the old short-code format to this format
 scripts/pull_logs.sh    downloads every log from a running server
@@ -44,6 +45,7 @@ web/static/   served at /static/  (PUBLIC, no auth)
   teams.js                    Teams: team colours, logos, team-code aliases
   pages.js                    Pages: query parameters, time formatting, WebSocket URLs, the schedule page, the demo game
   caller.css, caller.js       caller game page
+  replay.js                   ReplayBar: a replay's countdown and clock, -1 s / +1 s, stop (caller game page)
   trader.css, trader.js       trader game page
   tour.js                     demo-game guided tour, both game pages
   intro.min.js, introjs.min.css   Intro.js 8.7.0, vendored unmodified (AGPL-3.0 / commercial licence), loaded only by tour.js
@@ -81,8 +83,9 @@ self-contained. No local Go toolchain: build and test through Docker (`golang:1-
 | `UBIQ_API_USERNAME` / `UBIQ_API_PASSWORD` | none | Ubiq API, the schedule source. Unset → warning at start; `/…/schedule` returns 503, the schedule pages offer only the demo game, the live safety feed is off |
 | `LIVE_SAFETY_URL` | `https://api.ubiqanalytics.com/liveSafety` | the live safety feed endpoint (same credentials, sent by NTLM) |
 | `KEEPALIVE_INTERVAL` | `5s` | how often the keep-alive is POSTed to `LIVE_SAFETY_URL/keepAliveEvent` while a caller is connected; a Go duration of at least `1s`; `0` / `off` = no keep-alive |
+| `REPLAY_USER` / `REPLAY_PASS` | `replay` / none | the replay runner's login. Unset = no replays: their routes do not exist and the pages show nothing of them |
 
-A missing `*_PASS` stops the server with a clear error.
+A missing `CALLER_PASS` or `TRADER_PASS` stops the server with a clear error.
 
 ### Auth
 
@@ -112,6 +115,13 @@ Validation (400 on failure): `game` matches `^[A-Za-z0-9_-]{1,32}$`, `home` / `a
 | `GET /trader/ws?…` | trader | trader WebSocket |
 | `GET /trader/logs/` | trader | JSON array of game ids that have logs, e.g. `["401937079","test"]` |
 | `GET /trader/logs/<game>.jsonl` | trader | the raw log file |
+| `GET /pss/ws?game=<id>&afterSeq=N` | pss | the price selection service follows one game (only with `PSS_PASS`): a trader's messages, with the history resuming after `afterSeq` as a caller's does. Takes only `game` (the history's `game` names the teams); `404` while the game has no log: it never creates one |
+| `POST /pss/prompt?…` | pss | a prompt or withdrawal from the price selection service, recorded as from `pss` (see [Prompts](#prompts-inbound-messages)) |
+| `GET /replay/ws` | replay | the replay runner's socket, see [Replays](#replays) (this route and the three below only with `REPLAY_PASS`) |
+| `GET /caller/replays`, `GET /trader/replays` | caller / trader | `{linked, playing, games}`: whether the runner is connected, the run playing now, the recorded games |
+| `POST /caller/replays` | caller | `{game, stopPlaying}` → `{id, home, away}`, a new run's id. `404` unknown game, `409` another run is playing (send `stopPlaying` to end it), `503` no runner |
+| `POST /caller/replay-control` | caller | `{run, action: "nudge" \| "stop", ms}` → `204`. `409` that run is not playing |
+| `GET /pss/logs/`, `GET /pss/logs/<game>.jsonl` | pss | as the trader's: kept until no `nhl_pss` still reads the logs by byte range |
 
 Static responses: `Cache-Control: no-cache`.
 
@@ -260,10 +270,11 @@ added. The remaining events are then applied one by one to the starting state:
 
 | message | to | when |
 |---|---|---|
-| `{"type": "history", "serverTime": 1765213456000, "callerConnected": true, "events": [ … ]}` | caller & trader | on connect, and as the `/caller/history` response. `events` = every event line of the log, in order (not the game line). When resuming: `"resumedAfterSeq": N` and only the events after N |
+| `{"type": "history", "game": {"id", "home", "away"}, "serverTime": 1765213456000, "callerConnected": true, "events": [ … ], "inbound": [ … ]}` | caller, trader & pss | on connect, and as the `/caller/history` response. `game` = the game line's id and teams. `events` = every event line of the log, in order (not the game line). When resuming: `"resumedAfterSeq": N` and only the events after N |
 | `{"type": "ack", "seq": 42}` | caller | after each event received on the WebSocket, duplicates included. Covers every seq ≤ 42 |
-| `{"type": "event", "event": { … }}` | traders | each new event (the log line) |
+| `{"type": "event", "event": { … }}` | traders & pss | each new event (the log line) |
 | `{"type": "caller_status", "connected": true, "at": 1765213456000}` | traders | when the game goes from no caller to a caller connected, or back |
+| `{"type": "replay", "state": "playing", "linked": true, "puckDropInMs": 14200}` | caller | replays only: on connect and whenever the run changes |
 
 Only one caller per game is expected. Two phones on the same game could each send a different event with the same seq.
 
@@ -311,6 +322,23 @@ OTT"). The trader page sends them for now, standing in for the selection service
 
 A caller connecting with `afterSeq=N` (its highest acknowledged seq, sent only if it holds every event 1..N) gets
 `"resumedAfterSeq": N` and only the events with `seq > N`, provided `0 < N ≤ last`; otherwise the whole history.
+
+### Replays
+
+A replay plays a recorded game again as if live: SportsRadar's messages go into the pricing pipeline with the delays they
+had on the night, while the caller watches the video and taps. The recordings and the player are QLT's `ops/replay` (the
+*runner*), which connects to `/replay/ws`; `replay.go` only lists, starts and controls.
+
+- A **run** is one replay of one game. Its game id is `<game>-r<n>`, so it has its own log and an earlier run's taps never
+  mix in, here or in the phone's storage. Everything else treats it as any game. The id is not a number, so nothing of it
+  is ever sent to Ubiq.
+- `POST /caller/replays` gives the next unused id. The run **starts when the caller's WebSocket for it opens**, once: the
+  runner remembers every run, so a reload, a lost signal or a restart here does not start it again, and it carries on
+  while the phone is away. A trader's connection starts nothing.
+- The puck drops 15 s after the start. The bar over the game page counts down to it, then shows the time since; the caller
+  starts the video to match and corrects with −1 s / +1 s. Times on the wire are relative (`puckDropInMs`), so the
+  machines' clocks need not agree.
+- One run plays at a time.
 
 ## Pages
 

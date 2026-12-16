@@ -36,7 +36,7 @@ const (
 	defaultKeepAliveEvery = 5 * time.Second   // KEEPALIVE_INTERVAL
 )
 
-// liveSafety is the feed, nil when it is off (no Ubiq credentials). Set in main.
+// liveSafety is the feed, nil when it is off (UBIQ_LIVE_SAFETY_ENABLED not true, or no Ubiq credentials). Set in main.
 var liveSafety *safetyFeed
 
 // safetyMessage and keepAliveMessage are Ubiq's formats: do not change them.

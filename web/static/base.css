@@ -52,12 +52,16 @@ a { color: inherit; }
 .schedule { max-width: 560px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 16px) 16px 24px; }
 .schedule h1 { font-size: 20px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; margin-bottom: 4px; }
 .schedule .schedule-date { color: var(--text-dim); font-size: 13px; margin-bottom: 16px; }
-.schedule a.game {
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 18px 16px; margin-bottom: var(--gap);
+.schedule h2 { font-size: 16px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; margin: 28px 0 8px; }
+.schedule h2 ~ .dim { font-size: 13px; margin-bottom: 12px; }
+.schedule .game {
+  display: flex; justify-content: space-between; align-items: center; width: 100%;
+  padding: 18px 16px; margin-bottom: var(--gap); background: none;
   border: 1.5px solid var(--line); border-radius: var(--radius);
   text-decoration: none; font-weight: 600; font-size: 22px; letter-spacing: .02em;
 }
-.schedule a.game .status { font-size: 13px; font-weight: 600; color: var(--text-dim); text-align: right; }
-.schedule a.game.demo { border-style: dashed; border-color: var(--line-dim); color: var(--text-dim); font-size: 16px; }
+.schedule .game .status { font-size: 13px; font-weight: 600; color: var(--text-dim); text-align: right; }
+.schedule .game.playing { border-color: var(--warning); }
+.schedule .game.playing .status { color: var(--warning); }
+.schedule .game.demo { border-style: dashed; border-color: var(--line-dim); color: var(--text-dim); font-size: 16px; }
 .schedule .error { color: var(--bad); margin: 12px 0; }

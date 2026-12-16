@@ -295,6 +295,7 @@ type gameInfo struct {
 // historyMessage is sent to every caller and trader when it connects (and as the /caller/history response).
 type historyMessage struct {
 	Type            string            `json:"type"` // "history"
+	Game            gameInfo          `json:"game"` // the game line's id and teams
 	ServerTime      int64             `json:"serverTime"`
 	CallerConnected bool              `json:"callerConnected"`
 	ResumedAfterSeq int64             `json:"resumedAfterSeq,omitempty"`

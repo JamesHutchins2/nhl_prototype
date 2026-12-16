@@ -105,7 +105,69 @@ const Pages = (() => {
     return paragraph;
   }
 
-  // Fills `container` with today's games, then the demo game.
+  // ---------- replays (recorded games played again; replay.go) ----------
+  // { linked, games, playing }, or null when this server has no replays.
+  async function fetchReplays() {
+    const response = await fetch('replays', { cache: 'no-store' });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return response.json();
+  }
+
+  const matchup = (game) => Teams.normalize(game.away) + ' @ ' + Teams.normalize(game.home);
+  const runParams = (run) => ({ game: run.id, home: Teams.normalize(run.home), away: Teams.normalize(run.away) });
+
+  // A tap makes a new run of the game and opens it. It starts once the game page has connected.
+  async function openReplay(game, playing, button) {
+    if (playing && !confirm(matchup(playing) + ' is still playing. Stop it and start ' + matchup(game) + '?')) return;
+    button.disabled = true;
+    try {
+      const response = await fetch('replays', withTimeout(10000, {
+        method: 'POST', body: JSON.stringify({ game: game.id, stopPlaying: !!playing }),
+      }));
+      if (!response.ok) throw new Error((await response.text()).trim() || 'HTTP ' + response.status);
+      location.href = 'game.html?' + gameQuery(runParams(await response.json()));
+    } catch (error) {
+      button.disabled = false;
+      alert('Could not start the replay: ' + error.message);
+    }
+  }
+
+  // The "Replays" section: the one playing now, then (on the caller page) every recorded game.
+  async function renderReplays(container) {
+    const onCallerPage = location.pathname.startsWith('/caller/');
+    let replays;
+    try {
+      replays = await fetchReplays();
+    } catch (error) {
+      replays = { linked: false, games: [], playing: null };
+    }
+    if (!replays || (!onCallerPage && !replays.playing)) return;
+    const heading = document.createElement('h2');
+    heading.textContent = 'Replays';
+    container.append(heading);
+    if (!replays.linked) {
+      container.append(message('Replay service offline.', 'dim'));
+      return;
+    }
+    if (replays.playing) container.append(gameLink(runParams(replays.playing), matchup(replays.playing), 'Playing now', 'playing'));
+    if (!onCallerPage) return;
+    container.append(message('Recorded games, sent as if live. Have the video ready: the puck drops 15 seconds after you open one.', 'dim'));
+    for (const game of replays.games) {
+      const button = document.createElement('button');
+      button.className = 'game';
+      const title = document.createElement('span');
+      title.textContent = matchup(game);
+      const date = document.createElement('span');
+      date.className = 'status';
+      date.textContent = new Date(game.puckDrop).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+      button.append(title, date);
+      button.addEventListener('click', () => openReplay(game, replays.playing, button));
+      container.append(button);
+    }
+  }
+
+  // Fills `container` with today's games, then the demo game and the replays.
   async function renderSchedule(container) {
     const items = document.createDocumentFragment();
     try {
@@ -121,6 +183,7 @@ const Pages = (() => {
     }
     items.appendChild(gameLink(DEMO_GAME, 'Demo game', 'Guided tour · ' + DEMO_GAME.away + ' @ ' + DEMO_GAME.home, 'demo'));
     container.replaceChildren(items);
+    await renderReplays(container);
   }
 
   return { DEMO_GAME, gameParams, gameQuery, formatTime, webSocketUrl, withTimeout, renderSchedule };

@@ -8,7 +8,7 @@ body.caller {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr) auto; /* header, last action, board, footer */
   gap: 12px;
-  padding: max(env(safe-area-inset-top), 8px) max(env(safe-area-inset-right), 12px)
+  padding: calc(max(env(safe-area-inset-top), 8px) + var(--replay-bar, 0px)) max(env(safe-area-inset-right), 12px)
            max(env(safe-area-inset-bottom), 12px) max(env(safe-area-inset-left), 12px);
   user-select: none;
   -webkit-user-select: none;
@@ -49,7 +49,7 @@ body.caller > * { grid-column: 1; min-width: 0; }
 #regulation-board .top-row { grid-row: 1; } /* DANGER / SAFE, or the possession cards in OT */
 #shootout-board { grid-template-rows: minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.2fr); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 0; }
-.board.home-on-left .pair > [data-team="home"] { order: -1; }
+.board.home-on-left .pair > [data-team="home"], #menu-popup.home-on-left .pair > [data-team="home"] { order: -1; }
 .board button { padding: 0 8px; gap: 6px; }
 .board .label { font-size: 32px; letter-spacing: .06em; text-align: center; }
 .board small { font-size: 13px; font-weight: 600; letter-spacing: .1em; }
@@ -57,9 +57,11 @@ body.caller > * { grid-column: 1; min-width: 0; }
 
 /* ---------- team colours + logos (set by caller.js) ---------- */
 .caller .team-coloured { background: var(--team-background); color: var(--team-text); border-color: transparent; }
-.team-coloured .logo, .board .logo { display: block; flex: none; border-radius: 50%; background: #f4f4f4; object-fit: contain; }
+/* The logos are 500 px PNGs: every logo gets the board's 32 px badge unless a rule below sizes it, so a new spot can't
+   show one at full size. */
+.team-coloured .logo, .board .logo { display: block; flex: none; width: 32px; height: 32px; padding: 3px;
+                                     border-radius: 50%; background: #f4f4f4; object-fit: contain; }
 .board .team-name { display: flex; align-items: center; gap: 8px; font-size: 24px; letter-spacing: .06em; }
-.board .logo { width: 32px; height: 32px; padding: 3px; }
 
 /* ---------- DANGER (red) / SAFE (green): the one in force is filled ---------- */
 .danger-button { color: var(--bad); border: 2px solid var(--bad); }
@@ -164,6 +166,7 @@ body.caller > * { grid-column: 1; min-width: 0; }
 .menu-view { display: grid; gap: 14px; }
 .menu-view > button, .menu-view .pair button { min-height: 72px; gap: 6px; }
 .menu-view .label, .menu-view .team-name { font-size: 22px; letter-spacing: .08em; }
+.menu-view .team-name { display: flex; align-items: center; gap: 8px; } /* team pickers: logo then code, as on the board */
 .menu-view small { font-size: 12px; font-weight: 600; letter-spacing: .1em; color: var(--text-dim); }
 .pending-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; align-items: stretch; height: 56px;
                padding: 4px; border: 2px solid var(--warning); border-radius: var(--radius); }
@@ -175,7 +178,7 @@ body.caller > * { grid-column: 1; min-width: 0; }
 .sides-screen { position: fixed; inset: 0; z-index: 5; background: var(--background); display: grid; gap: 12px;
                 grid-template-columns: minmax(0, 1fr);
                 grid-template-rows: auto auto minmax(0, 1fr) minmax(52px, 64px);
-                padding: max(env(safe-area-inset-top), 8px) max(env(safe-area-inset-right), 12px)
+                padding: calc(max(env(safe-area-inset-top), 8px) + var(--replay-bar, 0px)) max(env(safe-area-inset-right), 12px)
                          max(env(safe-area-inset-bottom), 12px) max(env(safe-area-inset-left), 12px); }
 .sides { grid-row: 3; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; min-height: 0; }
 .sides.home-on-left > [data-team="home"] { order: -1; }
@@ -202,3 +205,17 @@ body.caller > * { grid-column: 1; min-width: 0; }
 .caller .prompt-buttons button { height: 52px; font-size: 20px; font-weight: 700; letter-spacing: .08em; }
 .caller .prompt-accept { background: var(--warning); color: var(--warning-ink); border-color: var(--warning); }
 .prompt-more { font-size: 11px; font-weight: 700; letter-spacing: .1em; color: var(--text-dim); text-align: center; }
+
+/* ---------- replay bar (replay.js): over the game and sides screens, which make room for it, under the popups ---------- */
+body.caller.replay { --replay-bar: 48px; }
+.replay .footer { grid-auto-rows: 52px; } /* gives the board back the height the bar takes */
+.replay-bar { position: fixed; z-index: 6; top: max(env(safe-area-inset-top), 8px); height: 40px;
+              left: max(env(safe-area-inset-left), 12px); right: max(env(safe-area-inset-right), 12px);
+              display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, auto); align-items: center;
+              padding-left: 10px; color: var(--warning-ink); background: var(--warning); border-radius: var(--radius); }
+.replay-label { font-size: 10px; font-weight: 700; letter-spacing: .1em; }
+.replay-text { font-size: 16px; line-height: 1.1; font-weight: 700; letter-spacing: .02em; font-variant-numeric: tabular-nums;
+               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.caller .replay-bar button { height: 40px; min-width: 46px; padding: 0 8px; font-size: 14px; color: inherit; background: none;
+                             border: 0; border-left: 1.5px solid var(--warning-ink); border-radius: 0; }
+.replay-bar.over { color: var(--text-dim); background: var(--panel); }

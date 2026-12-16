@@ -298,7 +298,7 @@
     renderSidesScreen();
 
     const homeOnLeft = Rules.leftTeam(state) === Rules.HOME; // teams change ends every period
-    for (const id of ['regulation-board', 'shootout-board', 'goalie-bar']) $(id).classList.toggle('home-on-left', homeOnLeft);
+    for (const id of ['regulation-board', 'shootout-board', 'goalie-bar', 'menu-popup']) $(id).classList.toggle('home-on-left', homeOnLeft);
 
     // Regulation: DANGER / SAFE on top. OT: possession cards instead. Shootout: its own board.
     const shootout = Rules.isShootout(state.period);
@@ -492,6 +492,7 @@
       if (message.type === 'ack') onAcknowledged(message.seq);
       else if (message.type === 'history') { webSocketReady = true; onHistory(message); }
       else if (message.type === 'inbound') onInbound(message.inbound);
+      else if (message.type === 'replay') ReplayBar.update(message);
     };
     socket.onerror = () => { try { socket.close(); } catch (_) {} };
     socket.onclose = () => {

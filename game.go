@@ -41,6 +41,7 @@ type loggedEvent struct {
 type game struct {
 	mu      sync.Mutex
 	id      string
+	info    gameInfo // the game line: id and team codes (the price selection service learns the teams from it)
 	logFile *os.File
 	events  []loggedEvent // every event line of the log, in order
 	lastSeq int64         // highest seq in the log
@@ -90,7 +91,8 @@ func loadGame(dataDir, id, home, away string) (*game, error) {
 		}
 	}
 
-	g := &game{id: id, logFile: file, callers: map[*connection]bool{}, traders: map[*connection]bool{}, seen: map[string]int64{}}
+	g := &game{id: id, info: gameInfo{ID: id, Home: home, Away: away}, logFile: file, callers: map[*connection]bool{},
+		traders: map[*connection]bool{}, seen: map[string]int64{}}
 	unreadable := 0
 	for _, line := range bytes.Split(contents, []byte("\n")) {
 		if len(line) == 0 {
@@ -116,7 +118,11 @@ func loadGame(dataDir, id, home, away string) (*game, error) {
 			file.Close()
 			return nil, fmt.Errorf("%w: run scripts/convert_logs on it first", errOldLogFormat)
 		case event.Game != nil:
-			// the game line: nothing to load
+			// the game line: its teams win over the ones this load was asked with
+			var info gameInfo
+			if json.Unmarshal(event.Game, &info) == nil && info.Home != "" && info.Away != "" {
+				g.info = gameInfo{ID: id, Home: info.Home, Away: info.Away}
+			}
 		case event.Inbound != nil:
 			var inbound Inbound
 			if json.Unmarshal(event.Inbound, &inbound) != nil || inbound.ID == "" {
@@ -171,6 +177,7 @@ func (g *game) history(afterSeq int64) []byte {
 	}
 	return mustJSON(historyMessage{
 		Type:            "history",
+		Game:            g.info,
 		ServerTime:      nowMillis(),
 		CallerConnected: len(g.callers) > 0,
 		ResumedAfterSeq: afterSeq,
@@ -239,6 +246,9 @@ func (s *server) joinGame(id, home, away string, conn *connection, isCaller bool
 		g.traders[conn] = true
 	}
 	conn.queue(g.history(afterSeq))
+	if isCaller {
+		s.replayCallerJoined(g, conn)
+	}
 	return g, nil
 }
 

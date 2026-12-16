@@ -134,6 +134,25 @@ const Rules = (() => {
     goal.overturned = true;
     state.score[goal.team] = Math.max(0, state.score[goal.team] - 1);
   }
+  // A standing goal taken away (a review overturned it, or an accepted extra_goal correction): off the score, and the
+  // penalties that goal washed out are owed again, so they go back to open.
+  function removeGoal(state, goal) {
+    overturnGoal(state, goal);
+    reopenWashedOut(state, goal);
+  }
+  // The penalties a goal washed out are open again: the goal no longer stands, or now belongs to the other team.
+  function reopenWashedOut(state, goal) {
+    for (const penalty of state.penalties) {
+      if (penalty.outcome === 'no_penalty' && penalty.washedOutBy === goal.id) setOutcome(state, penalty, null);
+    }
+  }
+  // A standing goal given to the other team (an accepted goal_team correction): the record and the score move together.
+  function moveGoal(state, goal, team) {
+    state.score[goal.team] = Math.max(0, state.score[goal.team] - 1);
+    goal.team = team;
+    state.score[team] += 1;
+    reopenWashedOut(state, goal);
+  }
 
   // Set a penalty's outcome (null reopens it). `no_penalty` remembers the goal that washed it out: the newest standing
   // goal by the other team since the call, so that overturning that goal reopens the penalty.
@@ -218,11 +237,7 @@ const Rules = (() => {
     if (review.targetKind === 'goal' && result === 'overturned') {
       const goal = findGoal(state, review.targetRef);
       if (!goal) return;
-      overturnGoal(state, goal);
-      // The penalty that goal washed out is owed again: back to open.
-      for (const penalty of state.penalties) {
-        if (penalty.outcome === 'no_penalty' && penalty.washedOutBy === goal.id) setOutcome(state, penalty, null);
-      }
+      removeGoal(state, goal);
     } else if (review.targetKind === 'penalty' && result !== 'stands') {
       const penalty = findPenalty(state, review.targetRef);
       if (!penalty) return;
@@ -258,8 +273,8 @@ const Rules = (() => {
     state.potentialReview = !!review && !review.challengeBy;
   }
 
-  // Apply one event to the state (changes `state` in place). `book` = replay's notes beside the state (prompts and
-  // goals, see "Prompts"); without it a prompt_answer changes nothing.
+  // Apply one event to the state (changes `state` in place). `book` = replay's notes beside the state (the prompts,
+  // see "Prompts"); without it a prompt_answer changes nothing.
   function applyEvent(state, event, book) {
     const team = event.team;
     switch (event.type) {
@@ -384,9 +399,10 @@ const Rules = (() => {
     if (!about) return undefined;
     return findPenalty(state, about.ref) || (about.seq ? state.penalties.find((penalty) => penalty.calledSeq === about.seq) : undefined);
   }
-  // The goal a prompt is about. Goals are not records in the state (only the score is), so replay keeps a list of the
-  // standing goal events beside it: book.goals = [{ seq, team, removed }].
-  const promptGoal = (book, about) => (about ? book.goals.find((goal) => goal.seq === about.seq && !goal.removed) : undefined);
+  // The goal a prompt is about: the standing record in state.goals with the seq of the event that entered it. That
+  // covers every kind of goal: a GOAL tap, a goal awarded on review, a penalty-shot goal and a correction's goal.
+  // An overturned goal is not found: it is no longer on the score.
+  const promptGoal = (state, about) => (about ? state.goals.find((goal) => goal.seq === about.seq && !goal.overturned) : undefined);
 
   function applyInbound(book, message) {
     if (message.type === 'prompt' && message.prompt) {
@@ -402,17 +418,15 @@ const Rules = (() => {
     }
   }
 
-  // The state's goal record for a replay-book goal (same seq): a correction changes both, so that the state the log
-  // carries (state.goals, read by the price selection service) says what the score says.
-  const stateGoal = (state, goal) => state.goals.find((each) => each.seq === goal.seq && !each.overturned);
-
   // accept_theirs: take the sender's value, where the rules can express it. Returns whether the state changed.
+  // Goals and penalties are added and changed through the same functions the taps use (addGoal, removeGoal, moveGoal,
+  // addPenalty, setOutcome), so the score always says what state.goals says (the price selection service reads both)
+  // and every record has the same keys.
   // Level-1 danger: a correction that adds or moves a goal or a penalty (missing_goal, goal_team, a score that goes up,
   // missing_penalty, penalty_team) sets danger in regulation, exactly like the GOAL or PENALTY tap it stands for.
   // Removing one, a length and the period change no danger, like their own taps.
-  function applyCorrection(state, event, prompt, book) {
+  function applyCorrection(state, event, prompt) {
     const theirs = prompt.theirs;
-    const danger = () => { if (isRegulation(state.period)) state.safety = 'danger'; };
     switch (prompt.field) {
       case 'period':
         if (!PERIODS.includes(theirs) || theirs === state.period) return false;
@@ -422,57 +436,47 @@ const Rules = (() => {
         if (!isScore(theirs) || TEAMS.every((team) => theirs[team] === state.score[team])) return false;
         const wentUp = TEAMS.some((team) => theirs[team] > state.score[team]);
         for (const team of TEAMS) state.score[team] = theirs[team];
-        if (wentUp) danger();
+        if (wentUp) dangerInRegulation(state);
         return true;
       }
       case 'goal_team': {
-        const goal = promptGoal(book, prompt.about);
+        const goal = promptGoal(state, prompt.about);
         if (!goal || !TEAMS.includes(theirs) || goal.team === theirs) return false;
-        state.score[goal.team] = Math.max(0, state.score[goal.team] - 1);
-        state.score[theirs] += 1;
-        const recorded = stateGoal(state, goal);
-        if (recorded) recorded.team = theirs;
-        goal.team = theirs;
-        danger();
+        moveGoal(state, goal, theirs);
+        dangerInRegulation(state);
         return true;
       }
       case 'extra_goal': {
-        const goal = promptGoal(book, prompt.about);
+        const goal = promptGoal(state, prompt.about);
         if (!goal) return false;
-        state.score[goal.team] = Math.max(0, state.score[goal.team] - 1);
-        const recorded = stateGoal(state, goal);
-        if (recorded) recorded.overturned = true;                    // off the score; kept in the list, marked
-        goal.removed = true;
+        removeGoal(state, goal);                                     // as a review that overturns it
         return true;
       }
       case 'missing_goal': {
         const team = theirs && theirs.team ? theirs.team : theirs;
-        if (!TEAMS.includes(team)) return false;
-        state.score[team] += 1;
-        book.goals.push({ seq: event.seq, team, removed: false });
+        const id = 'gc' + event.seq;
+        if (!TEAMS.includes(team) || idInUse(state, id)) return false;
         // As a GOAL tap would record it; its id, like a correction's penalty, names the answer that added it.
-        state.goals.push({ id: 'gc' + event.seq, team, seq: event.seq, period: state.period, overturned: false, penaltyShot: false });
-        danger();
+        addGoal(state, id, team, event.seq, false);
         return true;
       }
       case 'penalty_team': {
         const penalty = promptPenalty(state, prompt.about);
         if (!penalty || !TEAMS.includes(theirs) || penalty.team === theirs) return false;
         penalty.team = theirs;
-        danger();
+        dangerInRegulation(state);
         return true;
       }
       case 'penalty_outcome': {
         const penalty = promptPenalty(state, prompt.about);
         if (!penalty || !OUTCOMES.includes(theirs) || penalty.outcome === theirs) return false;
-        penalty.outcome = theirs;
-        if (penalty.whistled) penalty.delayed = false; // as PENALTY_OUTCOME
+        setOutcome(state, penalty, theirs);                          // as PENALTY_OUTCOME
         return true;
       }
       case 'extra_penalty': {
         const penalty = promptPenalty(state, prompt.about);
         if (!penalty || penalty.outcome === 'rescinded') return false;
-        penalty.outcome = 'rescinded';
+        setOutcome(state, penalty, 'rescinded');
         penalty.delayed = false;
         return true;
       }
@@ -480,10 +484,9 @@ const Rules = (() => {
         const team = theirs && theirs.team ? theirs.team : theirs;
         const outcome = (theirs && theirs.outcome) || null;
         const id = 'pc' + event.seq;
-        if (!TEAMS.includes(team) || (outcome && !OUTCOMES.includes(outcome)) || findPenalty(state, id)) return false;
+        if (!TEAMS.includes(team) || (outcome && !OUTCOMES.includes(outcome)) || idInUse(state, id)) return false;
         // The arm is not known to be up: the chip shows only while the length is missing.
-        state.penalties.push({ id, team, calledSeq: event.seq, delayed: false, outcome, whistled: false });
-        danger();
+        addPenalty(state, id, team, event.seq, { delayed: false, outcome });
         return true;
       }
       default: return false; // a field the rules do not know: the answer is recorded, nothing changes
@@ -493,7 +496,13 @@ const Rules = (() => {
   function answerPrompt(state, event, book) {
     const record = book.prompts.find((each) => each.id === event.ref && each.status === 'open');
     if (!record || (event.answer !== ANSWER.KEEP_MINE && event.answer !== ANSWER.ACCEPT_THEIRS)) return;
-    if (event.answer === ANSWER.ACCEPT_THEIRS) record.changed = applyCorrection(state, event, record.prompt, book);
+    if (event.answer === ANSWER.ACCEPT_THEIRS) {
+      // A correction's danger shows in the state, but the answer is not flagged as having set level 1 (`safetySet`):
+      // the server sends Ubiq a message only if the safety changed, and does not re-send danger while already in danger.
+      const wasSet = safetyWasSet;
+      record.changed = applyCorrection(state, event, record.prompt);
+      safetyWasSet = wasSet;
+    }
     record.status = 'answered';
     record.answer = event.answer;
     record.answeredSeq = event.seq;
@@ -504,7 +513,7 @@ const Rules = (() => {
   //   current: the caller's value for the prompt's field, where there is one
   //   matches: the caller's state already agrees with the sender
   //   actionable: ACCEPT would change the state
-  function describePromptState(state, book, prompt) {
+  function describePromptState(state, prompt) {
     const theirs = prompt.theirs;
     const view = { subject: 'none', current: undefined, matches: false, actionable: false };
     switch (prompt.field) {
@@ -515,7 +524,7 @@ const Rules = (() => {
         break;
       case 'goal_team':
       case 'extra_goal': {
-        const goal = promptGoal(book, prompt.about);
+        const goal = promptGoal(state, prompt.about);
         view.subject = goal ? 'present' : 'gone';
         if (goal) view.current = goal.team;
         view.matches = prompt.field === 'extra_goal' ? !goal : !!goal && goal.team === theirs;
@@ -525,7 +534,9 @@ const Rules = (() => {
       case 'penalty_outcome':
       case 'extra_penalty': {
         const penalty = promptPenalty(state, prompt.about);
-        const standing = !!penalty && penalty.outcome !== 'rescinded';
+        // A penalty_outcome prompt may be about a penalty the caller rescinded that the sender still has (the price
+        // selection service's A4): it is the prompt's subject, not gone, so ACCEPT shows and reinstates it.
+        const standing = !!penalty && (penalty.outcome !== 'rescinded' || prompt.field === 'penalty_outcome');
         view.subject = standing ? 'present' : 'gone';
         if (prompt.field === 'extra_penalty') { view.matches = !standing; if (standing) view.current = penalty.team; break; }
         if (!standing) break;
@@ -555,7 +566,7 @@ const Rules = (() => {
       else standing.push(event);
     }
     const state = initialState();
-    const book = { prompts: [], goals: [] };
+    const book = { prompts: [] };
     // Each inbound message goes after the caller event its afterSeq names; ones with the same afterSeq keep log order.
     const messages = (inbound || []).filter((message) => message && message.type)
       .map((message, index) => ({ message, index }))
@@ -565,10 +576,9 @@ const Rules = (() => {
       while (next < messages.length && (messages[next].message.afterSeq || 0) < event.seq) applyInbound(book, messages[next++].message);
       safetyWasSet = false;                                          // see setSafety
       applyEvent(state, event, book);
-      if (event.type === EVENT.GOAL && TEAMS.includes(event.team)) book.goals.push({ seq: event.seq, team: event.team, removed: false });
     }
     while (next < messages.length) applyInbound(book, messages[next++].message);
-    const prompts = book.prompts.map((record) => Object.assign(record, describePromptState(state, book, record.prompt)));
+    const prompts = book.prompts.map((record) => Object.assign(record, describePromptState(state, record.prompt)));
     // safetySet: the newest event set level 1, even to the value it already had (false when the newest is an undo).
     const safetySet = safetyWasSet && standing.length > 0 && standing[standing.length - 1] === events[events.length - 1];
     return { standing, state, prompts, safetySet };
